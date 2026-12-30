@@ -125,3 +125,7 @@ open build/Pluck.app
 ```
 
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for toolchain setup, tests, architecture and design notes.
+
+## License
+
+Pluck is released under the [MIT License](LICENSE).
