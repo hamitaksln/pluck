@@ -107,7 +107,7 @@ pub extern service Bridge {
     fn debug_push_text_key(key_code: i64, mods: i64, text: [u8]) = "pluck_debug_push_text_key"
     fn debug_flush() = "pluck_debug_flush"
     fn now_ms() -> i64 = "pluck_now_ms"
-    fn clipboard_write_png(png: [u8]) -> i32 = "pluck_clipboard_write_png"
+    fn clipboard_write_image(png: [u8], pixels: [u8], width: i32, height: i32) -> i32 = "pluck_clipboard_write_image"
     fn save_panel(hint: [u8], mut out_path: [u8]) -> i32 = "pluck_save_panel"
     fn encode_jpeg(pixels: [u8], width: i32, height: i32, quality: f64, mut out: [u8]) -> i32 = "pluck_encode_jpeg"
     fn show_toast(message: [u8]) = "pluck_show_toast"
@@ -269,8 +269,9 @@ pub fn now_ms() -> i64 needs { Bridge } {
     Bridge.now_ms()
 }
 
-pub fn clipboard_write_png(png: [u8]) -> i32 needs { Bridge } {
-    Bridge.clipboard_write_png(png)
+/// Put `png` on the pasteboard, plus a TIFF made from the same opaque RGBA `pixels`.
+pub fn clipboard_write_image(png: [u8], pixels: [u8], width: u32, height: u32) -> i32 needs { Bridge } {
+    Bridge.clipboard_write_image(png, pixels, width.to_i32(), height.to_i32())
 }
 
 pub fn save_panel(hint: str, mut out_path: [u8]) -> i32 needs { Bridge } {

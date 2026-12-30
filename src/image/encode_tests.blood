@@ -1,9 +1,30 @@
 namespace pluck.image.encode.tests
 
-test "crc32 matches the PNG IEND reference" {
-    assert pluck.image.encode.crc32(b"IEND") == 0xAE426082u32
-    assert pluck.image.encode.crc32(b"") == 0u32
-    assert pluck.image.encode.crc32(b"123456789") == 0xCBF43926u32
+test "chunk checksums match the PNG IEND reference" {
+    let pixels: [u8; 4] = [1u8, 2u8, 3u8, 255u8]
+    let png = pluck.image.encode.encode_png(1u32, 1u32, pixels)
+    // Every PNG ends with the same empty IEND chunk, checksum 0xAE426082.
+    let n = png.len()
+    assert png[n - 4] == 0xAE && png[n - 3] == 0x42 && png[n - 2] == 0x60 && png[n - 1] == 0x82
+}
+
+test "fast and small PNGs hold the same scanlines" {
+    let pixels = Vec.filled<u8>(64u64 * 64u64 * 4u64, 255u8)
+    let i = 0u64
+    while i < pixels.len() {
+        pixels[i] = (i * 7u64 % 251u64).to_u8()
+        i += 3
+    }
+    let fast = pluck.image.encode.encode_png_level(64u32, 64u32, pixels.view_of(), pluck.image.encode.LEVEL_FAST)
+    let small = pluck.image.encode.encode_png(64u32, 64u32, pixels.view_of())
+    let (fast_off, fast_len) = pluck.image.encode.find_chunk(fast.view_of(), "IDAT") ?? (0u64, 0u64)
+    let (small_off, small_len) = pluck.image.encode.find_chunk(small.view_of(), "IDAT") ?? (0u64, 0u64)
+    assert fast_len > 0 && small_len > 0
+    let opts = std.compress.deflate.Options.default()
+    let a = std.compress.deflate.inflate_zlib(fast[fast_off..fast_off + fast_len], opts)?
+    let b = std.compress.deflate.inflate_zlib(small[small_off..small_off + small_len], opts)?
+    assert a.len() == 64u64 * (64u64 * 4u64 + 1u64)
+    assert a == b
 }
 
 test "PNG structure is valid and round-trips scanlines" {

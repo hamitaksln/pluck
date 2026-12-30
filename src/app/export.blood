@@ -91,12 +91,13 @@ pub fn copy_capture(mut state: pluck.state.State) -> bool needs { macos_ffi.Brid
         std.sys.Stdio.eprintln("pluck: nothing to copy")
         return false
     }
-    let png = pluck.image.encode.encode_png(flat.w, flat.h, flat.pixels.view_of())
+    // The user waits on this, and nobody keeps the bytes: favour speed over size.
+    let png = pluck.image.encode.encode_png_level(flat.w, flat.h, flat.pixels.view_of(), pluck.image.encode.LEVEL_FAST)
     if png.len() == 0 {
         std.sys.Stdio.eprintln("pluck: PNG encoding failed")
         return false
     }
-    let rc = macos_ffi.clipboard_write_png(png.view_of())
+    let rc = macos_ffi.clipboard_write_image(png.view_of(), flat.pixels.view_of(), flat.w, flat.h)
     if rc != 0 {
         std.sys.Stdio.eprintln("pluck: clipboard write failed (code $rc)")
         return false

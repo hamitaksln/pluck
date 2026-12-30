@@ -3,59 +3,23 @@ namespace pluck.image.encode
 
 const PNG_SIGNATURE: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8];
 
-fn make_crc_table() -> [u32; 256] {
-    let table: [u32; 256] = [0u32; 256]
-    let n = 0u32
-    while n < 256 {
-        let c = n
-        let k = 0u32
-        while k < 8 {
-            if (c & 1u32) != 0 {
-                c = 0xEDB88320u32 ^ (c >> 1u32)
-            } else {
-                c = c >> 1u32
-            }
-            k += 1
-        }
-        table[n.to_u64()] = c
-        n += 1
-    }
-    table
-}
+/// Several times faster than `LEVEL_SMALL` on screenshots, for a somewhat larger file.
+pub const LEVEL_FAST: u8 = 2;
+/// For files the user keeps.
+pub const LEVEL_SMALL: u8 = 6;
 
-fn crc_begin() -> u32 {
-    0xFFFFFFFFu32
-}
-
-fn crc_update(table: [u32; 256], start: u32, bytes: [u8]) -> u32 {
-    let c = start
-    for b in bytes {
-        let idx = ((c ^ b.to_u32()) & 0xFFu32).to_u64()
-        c = table[idx] ^ (c >> 8u32)
-    }
-    c
-}
-
-fn crc_finish(c: u32) -> u32 {
-    c ^ 0xFFFFFFFFu32
-}
-
-pub fn crc32(bytes: [u8]) -> u32 {
-    let table = make_crc_table()
-    crc_finish(crc_update(table, crc_begin(), bytes))
-}
-
-fn push_chunk(mut out: std.bytes.Bytes, table: [u32; 256], kind: str, data: [u8]) {
+fn push_chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
     out.push_u32_be(data.len().to_u32())
     out.push_str(kind)
     out.push_bytes(data)
-    let kind_bytes = std.bytes.of_str(kind)
-    let c = crc_update(table, crc_begin(), kind_bytes)
-    let c2 = crc_update(table, c, data)
-    out.push_u32_be(crc_finish(c2))
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(std.bytes.of_str(kind)), data))
 }
 
 pub fn encode_png(width: u32, height: u32, pixels: [u8]) -> Vec<u8> {
+    encode_png_level(width, height, pixels, LEVEL_SMALL)
+}
+
+pub fn encode_png_level(width: u32, height: u32, pixels: [u8], level: u8) -> Vec<u8> {
     if width == 0 || height == 0 {
         return Vec.new<u8>()
     }
@@ -81,7 +45,7 @@ pub fn encode_png(width: u32, height: u32, pixels: [u8]) -> Vec<u8> {
         y += 1
     }
 
-    let compressed = std.compress.deflate.deflate_zlib_level(raw.view_of(), 6u8)
+    let compressed = std.compress.deflate.deflate_zlib_level(raw.view_of(), level)
 
     let out = std.bytes.Bytes.new()
     out.push_bytes(PNG_SIGNATURE)
@@ -94,11 +58,10 @@ pub fn encode_png(width: u32, height: u32, pixels: [u8]) -> Vec<u8> {
     header.push_byte(0u8)  // compression method
     header.push_byte(0u8)  // filter method
     header.push_byte(0u8)  // no interlace
-    let table = make_crc_table()
-    push_chunk(mut out, table, "IHDR", header.view_of())
-    push_chunk(mut out, table, "IDAT", compressed.view_of())
+    push_chunk(mut out, "IHDR", header.view_of())
+    push_chunk(mut out, "IDAT", compressed.view_of())
     let empty = Vec.filled<u8>(0u64, 0u8)
-    push_chunk(mut out, table, "IEND", empty.view_of())
+    push_chunk(mut out, "IEND", empty.view_of())
     std.bytes.Bytes.into_vec(move out)
 }
 
