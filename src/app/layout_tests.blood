@@ -27,6 +27,7 @@ test "toolbars never overflow the screen for random selections" (seed: u64, mut 
     let act = pluck.layout.action_toolbar_rect(sel, d)
     assert within(ann, d)
     assert within(act, d)
+    assert !overlaps(ann, act)
     let pal = pluck.layout.palette_rect(sel, d)
     assert within(pal, d)
     let badge = pluck.layout.badge_rect(sel, d, 64.0, 12.0)
@@ -47,6 +48,7 @@ test "full-area selection docks both toolbars inside the display" {
     assert !overlaps(ann, act)
     // Docked inside near the edges.
     assert ann.x > d.x + d.w * 0.8
+    assert ann.y + ann.h > d.y + d.h * 0.8
     assert act.y > d.y + d.h * 0.8
 }
 
@@ -55,7 +57,8 @@ test "toolbars prefer outside the selection when there is room" {
     let sel = pluck.geometry.Rect.new(200.0, 150.0, 500.0, 350.0)
     let ann = pluck.layout.annotation_toolbar_rect(sel, d)
     assert ann.x > sel.x + sel.w
-    assert ann.y >= sel.y
+    // Bottom-aligned, next to where the selection drag ends.
+    assert (ann.y + ann.h - (sel.y + sel.h)).abs() < 0.001
     let act = pluck.layout.action_toolbar_rect(sel, d)
     assert act.y > sel.y + sel.h
     assert act.x + act.w <= sel.x + sel.w + 0.001
@@ -74,6 +77,21 @@ test "toolbars flip and clamp on every edge and corner" {
             let act = pluck.layout.action_toolbar_rect(sel, d)
             assert within(ann, d)
             assert within(act, d)
+            assert !overlaps(ann, act)
+        }
+    }
+}
+
+test "annotation toolbar steps aside for the action toolbar on tiny selections" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 800.0, 600.0)
+    let xs: [f64; 3] = [0.0, 400.0, 780.0]
+    let ys: [f64; 4] = [0.0, 250.0, 400.0, 580.0]
+    for x in xs {
+        for y in ys {
+            let sel = pluck.geometry.Rect.new(x, y, 20.0, 20.0)
+            let ann = pluck.layout.annotation_toolbar_rect(sel, d)
+            assert within(ann, d)
+            assert !overlaps(ann, pluck.layout.action_toolbar_rect(sel, d))
         }
     }
 }

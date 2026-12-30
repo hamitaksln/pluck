@@ -14,7 +14,7 @@ A fast, lightweight native macOS screenshot & annotation app inspired by Lightsh
 - **Retina screen capture** using ScreenCaptureKit (`SCScreenshotManager`) of the active display, with a Screen Recording permission check and guided prompt.
 - **Fullscreen frozen overlay** above the menu bar on all Spaces, with a 45% dim cutout and `Select area` hint pill.
 - **Selection engine**: click-drag to select, 8 resize handles (including inward handles for Full Area / ⌘A), drag to move (when no drawing tool is active), sharp cutout, dashed border, `W × H` dimension badge.
-- **Floating toolbars** that auto-flip and clamp on every edge/corner: vertical annotation toolbar on the right of the selection, horizontal Copy/Save/Close toolbar at bottom-right, hover states, disabled Undo, and tooltips.
+- **Floating toolbars** that auto-flip and clamp on every edge/corner: vertical annotation toolbar on the right of the selection, aligned to its bottom corner where the drag ends, horizontal Copy/Save/Close toolbar at bottom-right, hover states, disabled Undo, and tooltips.
 - **Annotation tools**: Pen, Line, Arrow, Rectangle, Highlighter (translucent), Text (inline editor with caret), Color picker (9 curated colors), Undo/Redo.
   - Hold `Shift` for 15° angle snapping (Line/Arrow) and squares (Rectangle).
   - Scroll wheel / trackpad adjusts stroke width or font size with a brief `Npt` pill.

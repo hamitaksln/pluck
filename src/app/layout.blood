@@ -63,26 +63,41 @@ fn clamp_rect(r: pluck.geometry.Rect, display: pluck.geometry.Rect) -> pluck.geo
     pluck.geometry.Rect { x, y, w: r.w, h: r.h }
 }
 
-/// Vertical annotation toolbar, preferring the right of the selection, flipping left,
-/// then docking inside the selection when neither side has room.
+/// Vertical annotation toolbar, bottom-aligned with the selection so it sits next to where
+/// a top-left to bottom-right drag ends. Prefers the right of the selection, flips left,
+/// then docks inside the selection when neither side has room. Never covers the action toolbar.
 pub fn annotation_toolbar_rect(selection: pluck.geometry.Rect, display: pluck.geometry.Rect) -> pluck.geometry.Rect {
     let size = annotation_toolbar_size()
     let right_x = selection.x + selection.w + TOOLBAR_GAP
     let left_x = selection.x - TOOLBAR_GAP - size.w
     let display_right = display.x + display.w - SCREEN_MARGIN - size.w
     let display_left = display.x + SCREEN_MARGIN
+    let fits_right = right_x <= display_right
+    let docked = !fits_right && left_x < display_left
 
-    let x = if right_x <= display_right {
+    let x = if fits_right {
         right_x
-    } else if left_x >= display_left {
+    } else if !docked {
         left_x
     } else {
         // Full-area / edge-to-edge selection: dock inside the right edge.
-        let inside = selection.x + selection.w - size.w - TOOLBAR_GAP
-        if inside >= display_left { inside } else { display_left }
+        selection.x + selection.w - size.w - TOOLBAR_GAP
     }
-    let y = selection.y
-    clamp_rect(pluck.geometry.Rect { x, y, w: size.w, h: size.h }, display)
+    let bottom = selection.y + selection.h - if docked { TOOLBAR_GAP } else { 0.0 }
+    let bar = clamp_rect(pluck.geometry.Rect { x, y: bottom - size.h, w: size.w, h: size.h }, display)
+
+    let act = action_toolbar_rect(selection, display)
+    if !bar.intersects(act) { return bar }
+    // Docked: stack above the action toolbar. Otherwise (narrow or short selection): step aside.
+    let lifted_y = act.y - TOOLBAR_GAP - size.h
+    let moved = if docked && lifted_y >= display.y + SCREEN_MARGIN {
+        pluck.geometry.Rect { x: bar.x, y: lifted_y, w: size.w, h: size.h }
+    } else if fits_right {
+        pluck.geometry.Rect { x: act.x + act.w + TOOLBAR_GAP, y: bar.y, w: size.w, h: size.h }
+    } else {
+        pluck.geometry.Rect { x: act.x - TOOLBAR_GAP - size.w, y: bar.y, w: size.w, h: size.h }
+    }
+    clamp_rect(moved, display)
 }
 
 /// Horizontal action toolbar, preferring below the selection, then above, then
