@@ -16,6 +16,7 @@ DMG="$DIST/Pluck-$VERSION.dmg"
 rm -rf "$STAGE"
 mkdir -p "$STAGE" "$DIST"
 ditto "$APP" "$STAGE/Pluck.app"
+cp "packaging/Read Me First.txt" "$STAGE/Read Me First.txt"
 ln -s /Applications "$STAGE/Applications"
 
 rm -f "$DMG"

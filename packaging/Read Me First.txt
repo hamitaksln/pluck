@@ -1,0 +1,37 @@
+Pluck — Installation & First Launch
+===================================
+
+1. Drag Pluck.app into the Applications folder.
+
+2. Open Pluck from Applications.
+
+   Because Pluck is distributed outside the App Store and is NOT notarized
+   with a paid Apple Developer ID, macOS Gatekeeper will block the first
+   launch with a dialog saying "Pluck" Not Opened (Apple could not verify...).
+
+   To allow it once:
+     a) Click "Done" in that dialog (do not click "Move to Trash").
+     b) Open System Settings -> Privacy & Security.
+     c) Scroll down to the Security section and click "Open Anyway" next to Pluck.
+     d) Authenticate, then click "Open Anyway" again when prompted.
+
+   Alternative (Terminal):
+     xattr -dr com.apple.quarantine /Applications/Pluck.app
+     open /Applications/Pluck.app
+
+   You only need to do this once per installed copy. If you have a paid
+   Apple Developer ID and want a notarized build, sign and notarize the app
+   with that identity before distributing it.
+
+3. Screen Recording permission:
+   On first capture, allow Pluck in
+   System Settings -> Privacy & Security -> Screen & System Audio Recording.
+   If Pluck is already listed and switched on (e.g. from an older build),
+   turn its switch off and on once, then relaunch Pluck.
+
+4. Pluck is a Menu Bar app (no Dock icon).
+     Shift+F1   Capture Selected Area
+     Shift+F2   Capture Full Area
+   Left-click the Menu Bar icon to capture; right-click for Settings and Quit.
+
+Drag Pluck into Applications -> then follow step 2 above.

@@ -27,12 +27,20 @@ The original product plan is in [`plan.md`](plan.md).
 
 ## Install from a release
 
-1. Download `Pluck-0.1.0.dmg` from the GitHub **Releases** page.
-2. Open the DMG and **drag Pluck into Applications**.
+1. Download `Pluck-0.1.1.dmg` from the GitHub **Releases** page.
+2. Open the DMG and **drag Pluck into Applications**. (A `Read Me First.txt` with the same launch steps is included in the DMG.)
 3. Launch **Pluck** from Applications.
-   - This build is ad-hoc signed with a stable identifier requirement (it is not notarized with a paid Apple Developer ID). If macOS Gatekeeper blocks the first launch, use **right-click Pluck → Open**, or **System Settings → Privacy & Security → Open Anyway**.
-   - Windows without Screen Recording permission: on first launch allow Pluck in **System Settings → Privacy & Security → Screen & System Audio Recording**, then relaunch Pluck if macOS asks.
-4. The app lives in the Menu Bar (no Dock icon). Press `Shift+F1` for Selected Area, `Shift+F2` for Full Area, or click the Menu Bar icon.
+   - The build is ad-hoc signed with a stable identifier requirement and is **not notarized with a paid Apple Developer ID**, so Gatekeeper blocks the first launch with **“Pluck” Not Opened — Apple could not verify “Pluck” is free of malware…**. The old right-click → Open shortcut no longer exists on macOS 15+.
+   - Click **Done**, then open **System Settings → Privacy & Security**, scroll to **Security**, click **Open Anyway** next to Pluck, authenticate, and click **Open Anyway** again. You only need to do this once per installed copy.
+   - Or from Terminal:
+     ```sh
+     xattr -dr com.apple.quarantine /Applications/Pluck.app
+     open /Applications/Pluck.app
+     ```
+4. Allow Screen Recording in **System Settings → Privacy & Security → Screen & System Audio Recording**. If Pluck is already switched on from an older build, turn its switch **off and on once**, then relaunch.
+5. The app lives in the Menu Bar (no Dock icon). Press `Shift+F1` for Selected Area, `Shift+F2` for Full Area, or click the Menu Bar icon.
+
+> To eliminate the Gatekeeper prompt for other users, sign with a Developer ID Application certificate and notarize (`xcrun notarytool submit ...`) — this requires a paid Apple Developer account.
 
 ## Requirements & toolchain setup
 
@@ -50,7 +58,7 @@ The original product plan is in [`plan.md`](plan.md).
 make check          # blood check
 make test           # blood test (46 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
 make app            # builds build/Pluck.app (binary + Info.plist + stable-identity ad-hoc signature)
-make dmg            # builds dist/Pluck-<version>.dmg (drag-to-Applications installer)
+make dmg            # builds dist/Pluck-<version>.dmg (drag-to-Applications installer with Read Me First.txt)
 open build/Pluck.app
 # or run the raw binary for logs:
 ./scripts/build_app.sh && ./build/Pluck.app/Contents/MacOS/Pluck
