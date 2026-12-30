@@ -97,3 +97,14 @@ pluck/
 - **UI chrome vs exported image**: the on-screen framebuffer contains dim/border/handles/toolbars for the user; flattening re-crops the original screenshot and re-draws committed annotations (and active text/draft) onto a fresh buffer, so the exported image has no UI chrome and is pixel-identical to the annotation rendering.
 - **Performance**: the main loop drains every queued input event and renders **at most one coalesced frame per batch**, so high-rate mouse/trackpad input never builds a backlog, no faster than the display refreshes. Each frame repaints only its damage: `draw_overlay` compares the session with what it painted last (selection cutout strips, border, toolbars, newest stroke segments) and redraws just those regions under a clip, which tests verify is byte-identical to a full repaint. Strokes are rasterized per row, so a long diagonal costs its length rather than its bounding box. The bridge presents through a small ring of IOSurfaces and copies only the changed regions, so Core Animation never re-uploads the whole screen. Measured at 3440×1440 on an M1 Max with `PLUCK_PERF_PROBE=1` (draw + present + commit): median 0.3–4.4 ms and p95 under 8 ms per frame for area selection and every drawing tool, against 19–70 ms before. ScreenCaptureKit shareable content is prefetched at launch (and refreshed after each capture); a tiny hidden 64×64 warm-up capture primes the screenshot pipeline, the overlay window is pre-created and reused, and the overlay window is a key-capable borderless `NSWindow` so real `NSEvent` key presses (Esc, Cmd/Ctrl+C, Undo, text) reach it. Warm capture-to-overlay time is ~67–75 ms (screenshot ~41–52 ms, sRGB BGRA conversion ~3–6 ms); the very first capture shortly after launch is ~120 ms. Set `PLUCK_CAPTURE_TRACE=1` to print the stage timings.
 - **Copy** compresses its PNG at a fast deflate level and encodes the companion TIFF straight from the pixels, because the user waits on it. Saved files use the smaller level.
+
+## Intro video
+
+The README's intro film is generated from code in `promo/`: `film.js` draws every frame, `audio.py` synthesises the soundtrack. Both share one 120 BPM timeline, so change times in both. You need Google Chrome, Node 22+, ffmpeg, and Python 3 with numpy and scipy.
+
+```sh
+promo/build.sh                # full render to promo/pluck-intro.mp4, about 3 minutes
+promo/build.sh --audio-only   # new soundtrack only (needs an earlier full render in promo/build)
+# refresh the README's silent preview
+ffmpeg -y -i promo/pluck-intro.mp4 -vf "fps=20,scale=960:-1:flags=lanczos" -c:v libwebp_anim -q:v 62 -compression_level 5 -loop 0 -an docs/images/intro.webp
+```
