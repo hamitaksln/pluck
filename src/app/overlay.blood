@@ -5,12 +5,21 @@ pub fn present(mut state: pluck.state.State) needs { macos_ffi.Bridge } {
     if !state.capture.active { return }
     let now = macos_ffi.now_ms()
     pluck.overlay_draw.draw_overlay(mut state.capture, state.font, now)
-    let _ = macos_ffi.overlay_present(
+    let rects = Vec.with_capacity<i32>(state.capture.damage.len() * 4)
+    for r in state.capture.damage.view_of() {
+        rects.push(r.x.to_i32())
+        rects.push(r.y.to_i32())
+        rects.push(r.w.to_i32())
+        rects.push(r.h.to_i32())
+    }
+    let rc = macos_ffi.overlay_present(
         state.capture.frame.pixels.view_of(),
         state.capture.pixel_w,
         state.capture.pixel_h,
+        rects.view_of(),
     )
-    state.capture.dirty = false
+    // 1 means every surface is still in flight: stay dirty so the main loop tries again.
+    state.capture.dirty = rc == 1
 }
 
 pub fn close_capture(mut state: pluck.state.State) needs { macos_ffi.Bridge } {
@@ -185,7 +194,7 @@ pub fn tick(mut state: pluck.state.State) needs { macos_ffi.Bridge } {
 }
 
 /// One iteration of the main event loop: drain every queued event, then present at most one
-/// coalesced frame. Returns nothing; callers loop until `state.running` is false.
+/// coalesced frame, no faster than the display refreshes. Returns nothing; callers loop until `state.running` is false.
 pub fn loop_step(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     let had_events = false
     let draining = true
@@ -209,11 +218,14 @@ pub fn loop_step(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys
     }
 
     tick(mut state)
-    if state.capture.active && state.capture.dirty {
+    if state.capture.active && state.capture.dirty && macos_ffi.overlay_frame_delay() == 0 {
         present(mut state)
     }
 
-    let wait_ms: i32 = if had_events {
+    let wait_ms: i32 = if state.capture.active && state.capture.dirty {
+        // A frame is pending; new input still ends the wait early.
+        std.num.max(macos_ffi.overlay_frame_delay(), 1i32)
+    } else if had_events {
         0
     } else if state.capture.active && state.capture.hint_active {
         8

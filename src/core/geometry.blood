@@ -231,3 +231,29 @@ pub fn to_pixels(r: Rect, scale: f64) -> PixelRect {
 pub fn point_to_pixels(p: Point, scale: f64) -> Point {
     Point { x: p.x * scale, y: p.y * scale }
 }
+
+pub fn PixelRect.is_empty(r: PixelRect) -> bool { r.w <= 0 || r.h <= 0 }
+
+pub fn PixelRect.inflated(r: PixelRect, d: i64) -> PixelRect {
+    PixelRect { x: r.x - d, y: r.y - d, w: r.w + d * 2, h: r.h + d * 2 }
+}
+
+pub fn PixelRect.union(a: PixelRect, b: PixelRect) -> PixelRect {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    PixelRect {
+        x,
+        y,
+        w: std.num.max(a.x + a.w, b.x + b.w) - x,
+        h: std.num.max(a.y + a.h, b.y + b.h) - y,
+    }
+}
+
+/// Intersect with a `w` x `h` frame; the result is empty when nothing is visible.
+pub fn PixelRect.clipped(r: PixelRect, w: i64, h: i64) -> PixelRect {
+    let x0 = std.num.clamp(r.x, 0i64, w)
+    let y0 = std.num.clamp(r.y, 0i64, h)
+    let x1 = std.num.clamp(r.x + r.w, 0i64, w)
+    let y1 = std.num.clamp(r.y + r.h, 0i64, h)
+    PixelRect { x: x0, y: y0, w: std.num.max(x1 - x0, 0i64), h: std.num.max(y1 - y0, 0i64) }
+}

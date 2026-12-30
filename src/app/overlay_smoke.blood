@@ -211,6 +211,8 @@ pub fn run(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, s
     report("overlay opens for burst", open_synthetic(mut state, false))
     macos_ffi.pump(20)
     drain(mut state)
+    // Any earlier frame must be a refresh old, or pacing would rightly hold this one back.
+    while macos_ffi.overlay_frame_delay() > 0 { macos_ffi.pump(1) }
     macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DOWN, 0, 1, 0, 180.0, 140.0, 0.0, 0.0)
     let bi = 1u64
     let bx = 180.0
@@ -293,6 +295,12 @@ pub fn probe() needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
     }
 }
 
+/// Pump for the whole duration; a single `pump` returns as soon as any event arrives.
+fn settle(ms: i64) needs { macos_ffi.Bridge } {
+    let until = macos_ffi.now_ms() + ms
+    while macos_ffi.now_ms() < until { macos_ffi.pump(10) }
+}
+
 fn snapshot_screen(state: pluck.state.State, path: str) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
     let pw = state.capture.pixel_w
     let ph = state.capture.pixel_h
@@ -303,25 +311,41 @@ fn snapshot_screen(state: pluck.state.State, path: str) needs { macos_ffi.Bridge
         report("screen snapshot failed", false)
         return
     }
+    // The physical screen must match the framebuffer: a region missed while updating one of the
+    // reused surfaces, or a wrong channel order, shows up here and nowhere else.
+    let wrong = 0u64
+    let first = 0u64
+    let last = 0u64
+    let row = pw.to_u64() * 4u64
+    let i = 0u64
+    while i < n {
+        // macOS draws its screen-recording dot over the top-right corner.
+        let in_corner = i / row < 32 && i % row / 4 + 32 >= pw.to_u64()
+        let x = snap[i]
+        let y = state.capture.frame.pixels[i]
+        if std.num.max(x, y) - std.num.min(x, y) > 6 && !in_corner {
+            if wrong == 0 { first = i }
+            last = i
+            wrong += 1
+        }
+        i += 1
+    }
+    if wrong > 0 {
+        std.sys.Stdio.eprintln("pluck-overlay-smoke: mismatch from (${first % row / 4}, ${first / row}) to (${last % row / 4}, ${last / row})")
+    }
+    report("screen matches framebuffer ($wrong bytes off)", wrong == 0)
     let png = pluck.image.encode.encode_png(pw, ph, snap.view_of())
     let ok = try { std.sys.Fs.write(path, png)?; true } catch { _ => false }
     report("saved screen snapshot", ok && png.len() > 0)
 }
 
 fn time_frame(mut state: pluck.state.State, label: str) needs { macos_ffi.Bridge, std.sys.Stdio } {
+    // Force a full repaint so this is the worst case.
+    state.capture.painted.valid = false
     let t0 = std.perf.now_ns()
-    pluck.overlay_draw.draw_overlay(mut state.capture, state.font, macos_ffi.now_ms())
-    let t1 = std.perf.now_ns()
-    let _ = macos_ffi.overlay_present(
-        state.capture.frame.pixels.view_of(),
-        state.capture.pixel_w,
-        state.capture.pixel_h,
-    )
-    let t2 = std.perf.now_ns()
-    let draw_ms = (t1 - t0).to_f64() / 1000000.0
-    let present_ms = (t2 - t1).to_f64() / 1000000.0
-    std.sys.Stdio.eprintln("pluck-overlay-smoke: timing $label draw=${draw_ms}ms present=${present_ms}ms")
-    state.capture.dirty = false
+    pluck.overlay.present(mut state)
+    let ms = (std.perf.now_ns() - t0).to_f64() / 1000000.0
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: timing $label full repaint=${ms}ms")
 }
 
 pub fn snapshot_full_screen(path: str) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
@@ -367,6 +391,7 @@ pub fn run_real(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.
     }
     macos_ffi.pump(60)
     time_frame(mut state, "selecting-idle")
+    settle(300)
     snapshot_screen(state, "/tmp/pluck_preview/real_01_selecting.png")
 
     // Drag a selection in logical points.
@@ -416,7 +441,21 @@ pub fn run_real(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.
 
     // Frame timing with full chrome.
     time_frame(mut state, "editing-with-annotations")
+    settle(100)
     snapshot_screen(state, "/tmp/pluck_preview/real_02_editing.png")
+
+    // Many small incremental frames, so every reused surface has been patched many times.
+    state.capture.tool = .None
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 1400.0, 850.0, 0.0, 0.0)
+    let step = 1u64
+    while step <= 40 {
+        pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1400.0 - step.to_f64() * 9.0, 850.0 - step.to_f64() * 5.0, 0.0, 0.0)
+        step += 1
+    }
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 1040.0, 650.0, 0.0, 0.0)
+    while state.capture.dirty { pluck.overlay.loop_step(mut state) }
+    settle(100)
+    snapshot_screen(state, "/tmp/pluck_preview/real_04_after_drag.png")
 
     // Copy via Cmd+C.
     key(mut state, 8, 8, "")
@@ -435,6 +474,7 @@ pub fn run_real(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.
     report("real full-area active", state.capture.active && state.capture.is_full_selection())
     if state.capture.active {
         time_frame(mut state, "full-area")
+        settle(1600) // The "Copied" toast must be gone too.
         snapshot_screen(state, "/tmp/pluck_preview/real_03_full_area.png")
         key(mut state, 53, 0, "")
         report("real full-area Esc closes", !state.capture.active)
@@ -444,6 +484,8 @@ pub fn run_real(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.
     report("overlay opens for burst", open_synthetic(mut state, false))
     macos_ffi.pump(20)
     drain(mut state)
+    // Any earlier frame must be a refresh old, or pacing would rightly hold this one back.
+    while macos_ffi.overlay_frame_delay() > 0 { macos_ffi.pump(1) }
     macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DOWN, 0, 1, 0, 180.0, 140.0, 0.0, 0.0)
     let bi = 1u64
     let bx = 180.0
@@ -469,7 +511,51 @@ pub fn run_real(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.
     state.running = false
 }
 
-/// Measures per-frame cost of a selection drag and a pen drag on the real active display.
+const PROBE_STEPS: u64 = 120;
+
+/// Drive one press-drag-release gesture through the session and time every frame, including the
+/// Core Animation commit (the part that hands the pixels to the window server).
+fn probe_drag(
+    mut state: pluck.state.State,
+    label: str,
+    a: pluck.geometry.Point,
+    b: pluck.geometry.Point,
+    wiggle: f64,
+) needs { macos_ffi.Bridge, std.sys.Stdio } {
+    let frames = Vec.new<f64>()
+    let skipped = 0u64
+    state.capture.on_mouse_down(a, 0, 0)
+    let i = 1u64
+    while i <= PROBE_STEPS {
+        let k = i.to_f64() / PROBE_STEPS.to_f64()
+        let y = a.y + (b.y - a.y) * k + std.f64.sin(i.to_f64() * 0.35) * wiggle
+        state.capture.on_mouse_drag(pluck.geometry.Point.new(a.x + (b.x - a.x) * k, y), 0)
+        let t0 = std.perf.now_ns()
+        pluck.overlay.present(mut state)
+        macos_ffi.debug_flush()
+        let t1 = std.perf.now_ns()
+        frames.push((t1 - t0).to_f64() / 1000000.0)
+        // Still dirty means no surface was free, so this frame did not reach the screen.
+        if state.capture.dirty { skipped += 1 }
+        // Pace like the main loop does.
+        while macos_ffi.overlay_frame_delay() > 0 {
+            macos_ffi.pump(macos_ffi.overlay_frame_delay())
+        }
+        i += 1
+    }
+    state.capture.on_mouse_up(b, 0)
+    let t2 = std.perf.now_ns()
+    pluck.overlay.present(mut state)
+    macos_ffi.debug_flush()
+    let up_ms = (std.perf.now_ns() - t2).to_f64() / 1000000.0
+    frames.sort()
+    let p50 = frames[PROBE_STEPS / 2]
+    let p95 = frames[PROBE_STEPS * 95 / 100]
+    let max = frames[PROBE_STEPS - 1]
+    std.sys.Stdio.eprintln("pluck-perf: $label p50=${p50}ms p95=${p95}ms max=${max}ms release=${up_ms}ms skipped=$skipped")
+}
+
+/// Measures the full per-frame cost (draw + present + commit) of realistic drags on the active display.
 pub fn perf_probe(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Stdio, std.sys.Env } {
     macos_ffi.pump(400)
     pluck.overlay.start_capture(mut state, false)
@@ -478,66 +564,28 @@ pub fn perf_probe(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sy
         std.sys.Stdio.eprintln("pluck-overlay-smoke: perf probe could not capture")
         return
     }
-    let pw = state.capture.pixel_w
-    let ph = state.capture.pixel_h
-    std.sys.Stdio.eprintln("pluck-perf: session ${pw}x${ph}")
-
-    // Selection drag: 24 consecutive drag updates.
-    state.capture.on_mouse_down(pluck.geometry.Point.new(400.0, 250.0), 0, 0)
-    let sum_draw = 0.0
-    let sum_present = 0.0
-    let max_frame = 0.0
-    let i = 0u64
-    while i < 24 {
-        let x = 400.0 + i.to_f64() * 40.0
-        let y = 250.0 + i.to_f64() * 24.0
-        state.capture.on_mouse_drag(pluck.geometry.Point.new(x, y), 0)
-        let t0 = std.perf.now_ns()
-        pluck.overlay_draw.draw_overlay(mut state.capture, state.font, macos_ffi.now_ms())
-        let t1 = std.perf.now_ns()
-        let _ = macos_ffi.overlay_present(state.capture.frame.pixels.view_of(), state.capture.pixel_w, state.capture.pixel_h)
-        let t2 = std.perf.now_ns()
-        let d = (t1 - t0).to_f64() / 1000000.0
-        let pr = (t2 - t1).to_f64() / 1000000.0
-        sum_draw += d
-        sum_present += pr
-        if d + pr > max_frame { max_frame = d + pr }
-        i += 1
+    let w = state.capture.display_w
+    let h = state.capture.display_h
+    std.sys.Stdio.eprintln("pluck-perf: session ${state.capture.pixel_w}x${state.capture.pixel_h}")
+    let a = pluck.geometry.Point.new(w * 0.15, h * 0.15)
+    let b = pluck.geometry.Point.new(w * 0.80, h * 0.80)
+    probe_drag(mut state, "select-area", pluck.geometry.Point.new(w * 0.1, h * 0.1), pluck.geometry.Point.new(w * 0.85, h * 0.85), 0.0)
+    probe_drag(mut state, "move-area", a, pluck.geometry.Point.new(w * 0.2, h * 0.2), 0.0)
+    probe_drag(mut state, "move-area-back", a, pluck.geometry.Point.new(w * 0.1, h * 0.1), 0.0)
+    let tools: [(str, pluck.annotation.Tool, f64); 5] = [
+        ("line", .Line, 0.0),
+        ("arrow", .Arrow, 0.0),
+        ("rectangle", .Rect, 0.0),
+        ("highlighter", .Highlighter, 60.0),
+        ("pen", .Pen, 60.0),
+    ]
+    for entry in tools {
+        let (label, tool, wiggle) = entry
+        state.capture.tool = tool
+        probe_drag(mut state, label, a, b, wiggle)
     }
-    let avg_draw = sum_draw / 24.0
-    let avg_present = sum_present / 24.0
-    std.sys.Stdio.eprintln("pluck-perf: selection-drag avg draw=${avg_draw}ms present=${avg_present}ms max=${max_frame}ms")
-    // Commit selection (mouse up at last point).
-    state.capture.on_mouse_up(pluck.geometry.Point.new(400.0 + 23.0 * 40.0, 250.0 + 23.0 * 24.0), 0)
-
-    // Pen drag: 24 consecutive drag updates inside the selection.
-    let pb = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 0).center()
-    state.capture.on_mouse_down(pb, 0, 0)
-    state.capture.on_mouse_up(pb, 0)
-    state.capture.on_mouse_down(pluck.geometry.Point.new(500.0, 350.0), 0, 0)
-    let psum_draw = 0.0
-    let psum_present = 0.0
-    let pmax_frame = 0.0
-    let j = 0u64
-    while j < 24 {
-        let x = 500.0 + j.to_f64() * 14.0
-        let y = 350.0 + std.f64.sin(j.to_f64() * 0.6) * 40.0
-        state.capture.on_mouse_drag(pluck.geometry.Point.new(x, y), 0)
-        let t0 = std.perf.now_ns()
-        pluck.overlay_draw.draw_overlay(mut state.capture, state.font, macos_ffi.now_ms())
-        let t1 = std.perf.now_ns()
-        let _ = macos_ffi.overlay_present(state.capture.frame.pixels.view_of(), state.capture.pixel_w, state.capture.pixel_h)
-        let t2 = std.perf.now_ns()
-        let d = (t1 - t0).to_f64() / 1000000.0
-        let pr = (t2 - t1).to_f64() / 1000000.0
-        psum_draw += d
-        psum_present += pr
-        if d + pr > pmax_frame { pmax_frame = d + pr }
-        j += 1
-    }
-    let pavg_draw = psum_draw / 24.0
-    let pavg_present = psum_present / 24.0
-    std.sys.Stdio.eprintln("pluck-perf: pen-drag avg draw=${pavg_draw}ms present=${pavg_present}ms max=${pmax_frame}ms")
-    state.capture.on_mouse_up(pluck.geometry.Point.new(500.0 + 23.0 * 14.0, 350.0), 0)
+    // Every earlier shape is still on screen, so this shows how the cost grows as shapes add up.
+    state.capture.tool = .Line
+    probe_drag(mut state, "line-over-5-shapes", pluck.geometry.Point.new(a.x, b.y), pluck.geometry.Point.new(b.x, a.y), 0.0)
     pluck.overlay.close_capture(mut state)
 }

@@ -2,9 +2,19 @@
 /// strokes, arrows, rectangles, highlighter masks, and embedded-font text.
 namespace pluck.render
 
+/// Half-open pixel bounds that every drawing primitive is limited to.
+@derive(Copy)
+pub struct Clip {
+    pub x0: i64,
+    pub y0: i64,
+    pub x1: i64,
+    pub y1: i64,
+}
+
 pub struct Frame {
     pub w: u32,
     pub h: u32,
+    pub clip: Clip,
     pub pixels: Vec<u8>,
 }
 
@@ -27,7 +37,28 @@ impl std.Default for Frame {
 
 pub fn Frame.new(w: u32, h: u32) -> Frame {
     let n = w.to_u64() * h.to_u64() * 4u64
-    Frame { w, h, pixels: Vec.filled<u8>(n, 0u8) }
+    Frame { w, h, clip: Clip { x0: 0, y0: 0, x1: w.to_i64(), y1: h.to_i64() }, pixels: Vec.filled<u8>(n, 0u8) }
+}
+
+/// Limit drawing to `r` (intersected with the frame).
+pub fn Frame.set_clip(mut f: Frame, r: pluck.geometry.PixelRect) {
+    let fw = f.w.to_i64()
+    let fh = f.h.to_i64()
+    f.clip = Clip {
+        x0: std.num.clamp(r.x, 0i64, fw),
+        y0: std.num.clamp(r.y, 0i64, fh),
+        x1: std.num.clamp(r.x + r.w, 0i64, fw),
+        y1: std.num.clamp(r.y + r.h, 0i64, fh),
+    }
+}
+
+pub fn Frame.reset_clip(mut f: Frame) {
+    f.clip = Clip { x0: 0, y0: 0, x1: f.w.to_i64(), y1: f.h.to_i64() }
+}
+
+/// True when `r` has at least one pixel inside the current clip.
+pub fn Frame.clip_touches(f: Frame, r: pluck.geometry.PixelRect) -> bool {
+    r.x < f.clip.x1 && r.x + r.w > f.clip.x0 && r.y < f.clip.y1 && r.y + r.h > f.clip.y0
 }
 
 pub fn Frame.copy_from(mut f: Frame, src: [u8]) {
@@ -58,10 +89,9 @@ fn blend_u8(dst: u8, src: u8, a: u32) -> u8 {
 /// Blend one pixel with straight RGBA color at coverage 0..1 (framebuffer alpha stays 255).
 pub fn Frame.blend_pixel(mut f: Frame, x: i64, y: i64, c: pluck.annotation.Rgba, coverage: f64) {
     if coverage <= 0.0 { return }
-    if x < 0 || y < 0 { return }
+    if x < f.clip.x0 || y < f.clip.y0 || x >= f.clip.x1 || y >= f.clip.y1 { return }
     let ux = x.to_u64()
     let uy = y.to_u64()
-    if ux >= f.w.to_u64() || uy >= f.h.to_u64() { return }
     let cov = clamp01(coverage)
     let a_f = c.a.to_f64() * cov
     if a_f <= 0.0 { return }
@@ -97,10 +127,10 @@ pub fn Frame.fill_all(mut f: Frame, c: pluck.annotation.Rgba) {
 /// Integer pixel rectangle fill, clipped to the frame.
 pub fn Frame.fill_rect_px(mut f: Frame, x: i64, y: i64, w: i64, h: i64, c: pluck.annotation.Rgba) {
     if w <= 0 || h <= 0 { return }
-    let x0 = std.num.max(x, 0i64)
-    let y0 = std.num.max(y, 0i64)
-    let x1 = std.num.min(x + w, f.w.to_i64())
-    let y1 = std.num.min(y + h, f.h.to_i64())
+    let x0 = std.num.max(x, f.clip.x0)
+    let y0 = std.num.max(y, f.clip.y0)
+    let x1 = std.num.min(x + w, f.clip.x1)
+    let y1 = std.num.min(y + h, f.clip.y1)
     if x0 >= x1 || y0 >= y1 { return }
     let row = y0
     while row < y1 {
@@ -124,7 +154,8 @@ fn rounded_coverage(r: pluck.geometry.Rect, radius_in: f64, px: f64, py: f64) ->
     let dy = std.f64.abs(py - cy) - hy
     let ox = std.f64.max(dx, 0.0)
     let oy = std.f64.max(dy, 0.0)
-    let outside = std.f64.hypot(ox, oy)
+    // Only the corners need a real distance; edges and the interior are axis-aligned.
+    let outside = if ox > 0.0 && oy > 0.0 { std.f64.sqrt(ox * ox + oy * oy) } else { ox + oy }
     let inside = std.f64.min(std.f64.max(dx, dy), 0.0)
     let dist = outside + inside - radius
     clamp01(0.5 - dist)
@@ -133,10 +164,10 @@ fn rounded_coverage(r: pluck.geometry.Rect, radius_in: f64, px: f64, py: f64) ->
 /// Anti-aliased rounded rectangle fill in pixel coordinates.
 pub fn Frame.fill_rounded(mut f: Frame, r: pluck.geometry.Rect, radius: f64, c: pluck.annotation.Rgba) {
     if r.w <= 0.0 || r.h <= 0.0 || c.a == 0 { return }
-    let x0 = std.f64.floor(r.x - 1.0).to_i64()
-    let y0 = std.f64.floor(r.y - 1.0).to_i64()
-    let x1 = std.f64.ceil(r.x + r.w + 1.0).to_i64()
-    let y1 = std.f64.ceil(r.y + r.h + 1.0).to_i64()
+    let x0 = std.num.max(std.f64.floor(r.x - 1.0).to_i64(), f.clip.x0)
+    let y0 = std.num.max(std.f64.floor(r.y - 1.0).to_i64(), f.clip.y0)
+    let x1 = std.num.min(std.f64.ceil(r.x + r.w + 1.0).to_i64(), f.clip.x1)
+    let y1 = std.num.min(std.f64.ceil(r.y + r.h + 1.0).to_i64(), f.clip.y1)
     let y = y0
     while y < y1 {
         let x = x0
@@ -213,18 +244,46 @@ pub fn Frame.dim_outside_45(mut f: Frame, sel: pluck.geometry.PixelRect) {
 // Anti-aliased primitives
 // ---------------------------------------------------------------------------
 
-/// Distance from point (px,py) to segment (ax,ay)-(bx,by).
-fn dist_to_segment(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
-    let dx = bx - ax
-    let dy = by - ay
+/// A round-capped stroke segment prepared for per-pixel coverage tests.
+@derive(Copy)
+struct Stroke {
+    ax: f64,
+    ay: f64,
+    dx: f64,
+    dy: f64,
+    len2: f64,
+    half: f64,
+    // Horizontal reach of the stroke on one pixel row, or negative when it is (nearly) horizontal.
+    row_reach: f64,
+}
+
+fn Stroke.new(a: pluck.geometry.Point, b: pluck.geometry.Point, half: f64) -> Stroke {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
     let len2 = dx * dx + dy * dy
-    if len2 <= 0.0000001 {
-        return std.f64.hypot(px - ax, py - ay)
-    }
-    let t = clamp_f64(((px - ax) * dx + (py - ay) * dy) / len2, 0.0, 1.0)
-    let cx = ax + dx * t
-    let cy = ay + dy * t
-    std.f64.hypot(px - cx, py - cy)
+    let ady = std.f64.abs(dy)
+    let row_reach = if ady > 0.001 { (half + 1.5) * std.f64.sqrt(len2) / ady } else { -1.0 }
+    Stroke { ax: a.x, ay: a.y, dx, dy, len2, half, row_reach }
+}
+
+/// Pixel columns within [x0, x1) that the stroke can touch on row `y`. Walking only these keeps
+/// a long diagonal proportional to its length instead of to its whole bounding box.
+fn Stroke.row_span(s: Stroke, y: i64, x0: i64, x1: i64) -> (i64, i64) {
+    if s.row_reach < 0.0 || x0 >= x1 { return (x0, x1) }
+    let mid = s.ax + (y.to_f64() + 0.5 - s.ay) * s.dx / s.dy
+    let lo = clamp_f64(mid - s.row_reach, x0.to_f64(), x1.to_f64())
+    let hi = clamp_f64(mid + s.row_reach, x0.to_f64(), x1.to_f64())
+    (std.f64.floor(lo).to_i64(), std.f64.ceil(hi).to_i64())
+}
+
+/// Anti-aliased coverage (0..1) at pixel (x, y).
+fn Stroke.coverage(s: Stroke, x: i64, y: i64) -> f64 {
+    let px = x.to_f64() + 0.5 - s.ax
+    let py = y.to_f64() + 0.5 - s.ay
+    let t = if s.len2 <= 0.0000001 { 0.0 } else { clamp01((px * s.dx + py * s.dy) / s.len2) }
+    let ex = px - s.dx * t
+    let ey = py - s.dy * t
+    clamp01(s.half + 0.5 - std.f64.sqrt(ex * ex + ey * ey))
 }
 
 /// Draw a round-capped anti-aliased segment in pixel coordinates.
@@ -232,16 +291,18 @@ pub fn Frame.draw_segment(mut f: Frame, a: pluck.geometry.Point, b: pluck.geomet
     if width_px <= 0.0 { return }
     let half = width_px * 0.5
     let pad = half + 1.5
-    let x0 = std.f64.floor(std.f64.min(a.x, b.x) - pad).to_i64()
-    let y0 = std.f64.floor(std.f64.min(a.y, b.y) - pad).to_i64()
-    let x1 = std.f64.ceil(std.f64.max(a.x, b.x) + pad).to_i64()
-    let y1 = std.f64.ceil(std.f64.max(a.y, b.y) + pad).to_i64()
+    let x0 = std.num.max(std.f64.floor(std.f64.min(a.x, b.x) - pad).to_i64(), f.clip.x0)
+    let y0 = std.num.max(std.f64.floor(std.f64.min(a.y, b.y) - pad).to_i64(), f.clip.y0)
+    let x1 = std.num.min(std.f64.ceil(std.f64.max(a.x, b.x) + pad).to_i64(), f.clip.x1)
+    let y1 = std.num.min(std.f64.ceil(std.f64.max(a.y, b.y) + pad).to_i64(), f.clip.y1)
+    if x0 >= x1 || y0 >= y1 { return }
+    let stroke = Stroke.new(a, b, half)
     let y = y0
     while y < y1 {
-        let x = x0
-        while x < x1 {
-            let d = dist_to_segment(a.x, a.y, b.x, b.y, x.to_f64() + 0.5, y.to_f64() + 0.5)
-            let cov = clamp01(half + 0.5 - d)
+        let (sx0, sx1) = stroke.row_span(y, x0, x1)
+        let x = sx0
+        while x < sx1 {
+            let cov = stroke.coverage(x, y)
             if cov > 0.0 {
                 f.blend_pixel(x, y, c, cov)
             }
@@ -259,10 +320,10 @@ fn fill_triangle(mut f: Frame, p1: pluck.geometry.Point, p2: pluck.geometry.Poin
     let max_x = std.f64.max(p1.x, std.f64.max(p2.x, p3.x))
     let min_y = std.f64.min(p1.y, std.f64.min(p2.y, p3.y))
     let max_y = std.f64.max(p1.y, std.f64.max(p2.y, p3.y))
-    let x0 = std.f64.floor(min_x - 1.0).to_i64()
-    let y0 = std.f64.floor(min_y - 1.0).to_i64()
-    let x1 = std.f64.ceil(max_x + 1.0).to_i64()
-    let y1 = std.f64.ceil(max_y + 1.0).to_i64()
+    let x0 = std.num.max(std.f64.floor(min_x - 1.0).to_i64(), f.clip.x0)
+    let y0 = std.num.max(std.f64.floor(min_y - 1.0).to_i64(), f.clip.y0)
+    let x1 = std.num.min(std.f64.ceil(max_x + 1.0).to_i64(), f.clip.x1)
+    let y1 = std.num.min(std.f64.ceil(max_y + 1.0).to_i64(), f.clip.y1)
     let l12 = std.f64.hypot(p2.x - p1.x, p2.y - p1.y)
     let l23 = std.f64.hypot(p3.x - p2.x, p3.y - p2.y)
     let l31 = std.f64.hypot(p1.x - p3.x, p1.y - p3.y)
@@ -313,7 +374,7 @@ fn draw_highlighter(mut f: Frame, points: [pluck.geometry.Point], t: Transform, 
     if points.len() == 0 { return }
     let half = width_px * 0.5
     let pad = half + 2.0
-    // Bounding box in pixel coordinates.
+    // Bounding box in pixel coordinates, limited to the clip so the mask stays small.
     let first = px_of(points[0], t)
     let min_x = first.x
     let max_x = first.x
@@ -326,10 +387,10 @@ fn draw_highlighter(mut f: Frame, points: [pluck.geometry.Point], t: Transform, 
         min_y = std.f64.min(min_y, q.y)
         max_y = std.f64.max(max_y, q.y)
     }
-    let bx0 = std.f64.floor(min_x - pad).to_i64()
-    let by0 = std.f64.floor(min_y - pad).to_i64()
-    let bx1 = std.f64.ceil(max_x + pad).to_i64()
-    let by1 = std.f64.ceil(max_y + pad).to_i64()
+    let bx0 = std.num.max(std.f64.floor(min_x - pad).to_i64(), f.clip.x0)
+    let by0 = std.num.max(std.f64.floor(min_y - pad).to_i64(), f.clip.y0)
+    let bx1 = std.num.min(std.f64.ceil(max_x + pad).to_i64(), f.clip.x1)
+    let by1 = std.num.min(std.f64.ceil(max_y + pad).to_i64(), f.clip.y1)
     let bw = bx1 - bx0
     let bh = by1 - by0
     if bw <= 0 || bh <= 0 || bw > 20000 || bh > 20000 { return }
@@ -344,22 +405,21 @@ fn draw_highlighter(mut f: Frame, points: [pluck.geometry.Point], t: Transform, 
         let sx1 = std.num.min(std.f64.ceil(std.f64.max(a.x, b.x) + pad).to_i64() - bx0, bw)
         let sy0 = std.num.max(std.f64.floor(std.f64.min(a.y, b.y) - pad).to_i64() - by0, 0i64)
         let sy1 = std.num.min(std.f64.ceil(std.f64.max(a.y, b.y) + pad).to_i64() - by0, bh)
+        let stroke = Stroke.new(a, b, half)
         let yy = sy0
         while yy < sy1 {
-            let xx = sx0
-            while xx < sx1 {
-                let px = (xx + bx0).to_f64() + 0.5
-                let py = (yy + by0).to_f64() + 0.5
-                let d = dist_to_segment(a.x, a.y, b.x, b.y, px, py)
-                let cov = clamp01(half + 0.5 - d)
+            let (rx0, rx1) = stroke.row_span(yy + by0, sx0 + bx0, sx1 + bx0)
+            let x = rx0
+            while x < rx1 {
+                let cov = stroke.coverage(x, yy + by0)
                 if cov > 0.0 {
-                    let m_idx = (yy * bw + xx).to_u64()
+                    let m_idx = (yy * bw + x - bx0).to_u64()
                     let v = std.f64.round(cov * 255.0).to_u8()
                     if v > mask[m_idx] {
                         mask[m_idx] = v
                     }
                 }
-                xx += 1
+                x += 1
             }
             yy += 1
         }
@@ -457,13 +517,15 @@ pub fn Frame.draw_text(mut f: Frame, font: pluck.font.Font, x_px: f64, y_px: f64
     let dst_h = std.f64.ceil(font.line_height.to_f64() * k).to_i64()
     let pen_x = std.f64.round(x_px).to_i64()
     let base_y = std.f64.round(y_px).to_i64()
+    if base_y >= f.clip.y1 || base_y + dst_h <= f.clip.y0 { return }
     let exact = std.f64.abs(k - 1.0) < 0.001
     for ch in text.chars() {
         let code: u32 = ch
         let idx = font.glyph_index(code)
         let sw = font.widths[idx].to_i64()
         let dst_w = std.f64.ceil(sw.to_f64() * k).to_i64()
-        let dy = 0i64
+        let visible = pen_x < f.clip.x1 && pen_x + dst_w > f.clip.x0
+        let dy = if visible { 0i64 } else { dst_h }
         while dy < dst_h {
             let dx = 0i64
             while dx < dst_w {
@@ -493,6 +555,58 @@ pub fn Frame.draw_text_logical(mut f: Frame, font: pluck.font.Font, x: f64, y: f
 // ---------------------------------------------------------------------------
 // Annotation rendering
 // ---------------------------------------------------------------------------
+
+fn pixel_bounds(min: pluck.geometry.Point, max: pluck.geometry.Point, pad: f64) -> pluck.geometry.PixelRect {
+    let x = std.f64.floor(min.x - pad).to_i64()
+    let y = std.f64.floor(min.y - pad).to_i64()
+    pluck.geometry.PixelRect {
+        x,
+        y,
+        w: std.f64.ceil(max.x + pad).to_i64() - x,
+        h: std.f64.ceil(max.y + pad).to_i64() - y,
+    }
+}
+
+/// Pixel bounds of the stroke between two logical points.
+pub fn segment_bounds(a: pluck.geometry.Point, b: pluck.geometry.Point, width: f64, scale: f64) -> pluck.geometry.PixelRect {
+    let min = pluck.geometry.Point.new(std.f64.min(a.x, b.x) * scale, std.f64.min(a.y, b.y) * scale)
+    let max = pluck.geometry.Point.new(std.f64.max(a.x, b.x) * scale, std.f64.max(a.y, b.y) * scale)
+    pixel_bounds(min, max, std.f64.max(width * scale, 1.0) * 0.5 + 3.0)
+}
+
+/// Pixel bounds of a text run whose top-left corner is the logical point `pos`.
+pub fn text_bounds(font: pluck.font.Font, pos: pluck.geometry.Point, text: str, size: f64, scale: f64) -> pluck.geometry.PixelRect {
+    let font_px = size * scale
+    let min = pluck.geometry.Point.new(pos.x * scale, pos.y * scale)
+    // Advances are rounded per glyph while drawing, so allow one extra pixel for each of them.
+    let w = font.measure_px(text, font_px) + text.len().to_f64()
+    let max = pluck.geometry.Point.new(min.x + w, min.y + font.line_height_px(font_px))
+    pixel_bounds(min, max, font_px * 0.5 + 4.0)
+}
+
+/// Conservative pixel bounds of everything `draw_annotation` paints at `scale` with no origin offset.
+pub fn annotation_bounds(font: pluck.font.Font, a: pluck.annotation.Annotation, scale: f64) -> pluck.geometry.PixelRect {
+    if a.points.len() == 0 { return pluck.geometry.PixelRect { x: 0, y: 0, w: 0, h: 0 } }
+    let first = a.points[0]
+    if a.kind == .Text { return text_bounds(font, first, a.text, a.width, scale) }
+    let min_x = first.x
+    let min_y = first.y
+    let max_x = first.x
+    let max_y = first.y
+    for p in a.points.view_of() {
+        min_x = std.f64.min(min_x, p.x)
+        min_y = std.f64.min(min_y, p.y)
+        max_x = std.f64.max(max_x, p.x)
+        max_y = std.f64.max(max_y, p.y)
+    }
+    let r = segment_bounds(pluck.geometry.Point.new(min_x, min_y), pluck.geometry.Point.new(max_x, max_y), a.width, scale)
+    if a.kind == .Arrow { r.inflated(arrow_head_reach(a.width, scale)) } else { r }
+}
+
+/// How far an arrow head can stick out past its shaft, in pixels.
+pub fn arrow_head_reach(width: f64, scale: f64) -> i64 {
+    std.f64.ceil(std.f64.max(8.0 * scale, std.f64.max(width * scale, 1.0) * 2.8) * 0.5).to_i64() + 1
+}
 
 pub fn Frame.draw_annotation(mut f: Frame, font: pluck.font.Font, a: pluck.annotation.Annotation, t: Transform) {
     match a.kind {

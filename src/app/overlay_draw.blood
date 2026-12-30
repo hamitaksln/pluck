@@ -13,29 +13,6 @@ fn badge_bg() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 24, g: 24, b
 fn tooltip_bg() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 24, g: 24, b: 27, a: 242 } }
 fn dash_dark() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 28, g: 28, b: 30, a: 255 } }
 
-fn copy_region(mut dst: [u8], src: [u8], pw: u32, ph: u32, sel: pluck.geometry.PixelRect) {
-    let fw = pw.to_i64()
-    let fh = ph.to_i64()
-    let x0 = std.num.clamp(sel.x, 0i64, fw)
-    let y0 = std.num.clamp(sel.y, 0i64, fh)
-    let x1 = std.num.clamp(sel.x + sel.w, 0i64, fw)
-    let y1 = std.num.clamp(sel.y + sel.h, 0i64, fh)
-    if x0 >= x1 || y0 >= y1 { return }
-    let row_bytes = (x1 - x0).to_u64() * 4u64
-    let w = pw.to_u64()
-    let y = y0
-    while y < y1 {
-        let off = (y.to_u64() * w + x0.to_u64()) * 4u64
-        let _ = std.slice.copy_bytes(mut dst[off..off + row_bytes], src[off..off + row_bytes])
-        y += 1
-    }
-}
-
-fn approx_rect_equal(a: pluck.geometry.Rect, b: pluck.geometry.Rect) -> bool {
-    std.f64.abs(a.x - b.x) < 0.001 && std.f64.abs(a.y - b.y) < 0.001
-        && std.f64.abs(a.w - b.w) < 0.001 && std.f64.abs(a.h - b.h) < 0.001
-}
-
 fn round_half_up(x: f64) -> i64 {
     std.f64.floor(x + 0.5).to_i64()
 }
@@ -136,49 +113,57 @@ fn draw_handles(mut f: pluck.render.Frame, positions: [pluck.geometry.Point; 8],
     }
 }
 
-fn draw_badge(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
+/// A dark text pill: the size badge, the width hint, the first-drag hint or a tooltip.
+struct Pill {
+    rect: pluck.geometry.Rect,
+    text: str,
+    font_pt: f64,
+    radius_pt: f64,
+    background: pluck.annotation.Rgba,
+}
+
+fn text_size_logical(font: pluck.font.Font, text: str, font_pt: f64, scale: f64) -> (f64, f64) {
+    let font_px = font_pt * scale
+    (font.measure_px(text, font_px) / scale, font.line_height_px(font_px) / scale)
+}
+
+fn badge_pill(font: pluck.font.Font, s: pluck.session.CaptureSession) -> Pill {
     let w = std.f64.round(s.selection.w).to_i64()
     let h = std.f64.round(s.selection.h).to_i64()
     let text = "${w} × ${h}"
-    let font_pt = 11.0
-    let font_px = font_pt * s.scale
-    let tw_logic = font.measure_px(text, font_px) / s.scale
-    let lh_logic = font.line_height_px(font_px) / s.scale
-    let r = pluck.layout.badge_rect(s.selection, s.bounds(), tw_logic, lh_logic)
-    let rp = px_rect(r, s.scale)
-    f.fill_rounded(rp, 6.0 * s.scale, badge_bg())
-    let lh_px = font.line_height_px(font_px)
-    let tx = rp.x + pluck.layout.BADGE_PAD_X * s.scale
-    let ty = rp.y + (rp.h - lh_px) * 0.5
-    f.draw_text(font, tx, ty, text, font_px, white())
+    let (tw, lh) = text_size_logical(font, text, 11.0, s.scale)
+    Pill { rect: pluck.layout.badge_rect(s.selection, s.bounds(), tw, lh), text, font_pt: 11.0, radius_pt: 6.0, background: badge_bg() }
 }
 
-fn draw_hint_pill(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession, now_ms: i64) {
-    if !s.hint_active || now_ms >= s.hint_until_ms { return }
-    if !s.has_selection { return }
-    let font_pt = 12.0
-    let font_px = font_pt * s.scale
-    let tw_logic = font.measure_px(s.hint_text, font_px) / s.scale
-    let lh_logic = font.line_height_px(font_px) / s.scale
-    let r = pluck.layout.hint_pill_rect(s.selection, s.bounds(), tw_logic, lh_logic)
-    let rp = px_rect(r, s.scale)
-    f.fill_rounded(rp, 6.0 * s.scale, badge_bg())
-    draw_label_centered(mut f, font, r, s.hint_text, font_pt, s.scale, white())
+fn hint_visible(s: pluck.session.CaptureSession, now_ms: i64) -> bool {
+    s.hint_active && now_ms < s.hint_until_ms && s.has_selection
 }
 
-fn draw_select_hint(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
-    if s.full_mode || s.has_selection || s.selection.w > 0.5 || s.selection.h > 0.5 { return }
+fn hint_pill(font: pluck.font.Font, s: pluck.session.CaptureSession) -> Pill {
+    let (tw, lh) = text_size_logical(font, s.hint_text, 12.0, s.scale)
+    Pill { rect: pluck.layout.hint_pill_rect(s.selection, s.bounds(), tw, lh), text: s.hint_text.clone(), font_pt: 12.0, radius_pt: 6.0, background: badge_bg() }
+}
+
+fn select_hint_visible(s: pluck.session.CaptureSession) -> bool {
+    !(s.full_mode || s.has_selection || s.selection.w > 0.5 || s.selection.h > 0.5)
+}
+
+fn select_hint_pill(font: pluck.font.Font, s: pluck.session.CaptureSession) -> Pill {
     let text = "Select area"
-    let font_pt = 13.0
-    let font_px = font_pt * s.scale
-    let tw_logic = font.measure_px(text, font_px) / s.scale
-    let lh_logic = font.line_height_px(font_px) / s.scale
-    let w = tw_logic + 32.0
-    let h = std.f64.max(lh_logic, 18.0) + 12.0
-    let x = (s.display_w - w) * 0.5
-    let r = pluck.geometry.Rect.new(x, 54.0, w, h)
-    f.fill_rounded(px_rect(r, s.scale), 10.0 * s.scale, badge_bg())
-    draw_label_centered(mut f, font, r, text, font_pt, s.scale, white())
+    let (tw, lh) = text_size_logical(font, text, 13.0, s.scale)
+    let w = tw + 32.0
+    let h = std.f64.max(lh, 18.0) + 12.0
+    Pill { rect: pluck.geometry.Rect.new((s.display_w - w) * 0.5, 54.0, w, h), text, font_pt: 13.0, radius_pt: 10.0, background: badge_bg() }
+}
+
+fn pill_bounds(p: Pill, scale: f64) -> pluck.geometry.PixelRect {
+    pluck.geometry.to_pixels(p.rect, scale).inflated(3i64)
+}
+
+fn draw_pill(mut f: pluck.render.Frame, font: pluck.font.Font, p: Pill, scale: f64) {
+    if !f.clip_touches(pill_bounds(p, scale)) { return }
+    f.fill_rounded(px_rect(p.rect, scale), p.radius_pt * scale, p.background)
+    draw_label_centered(mut f, font, p.rect, p.text, p.font_pt, scale, white())
 }
 
 // ---------------------------------------------------------------------------
@@ -408,37 +393,19 @@ fn draw_palette(mut f: pluck.render.Frame, s: pluck.session.CaptureSession) {
     }
 }
 
-fn draw_tooltip(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
-    let annotation_tip = s.hover_ann is .Some(_)
-    let action_tip = s.hover_act is .Some(_)
-    if !annotation_tip && !action_tip { return }
-
-    let label = if annotation_tip {
-        match s.hover_ann {
-            .Some(i) => annotation_tooltip(i),
-            .None => "",
-        }
+fn tooltip_pill(font: pluck.font.Font, s: pluck.session.CaptureSession) -> Option<Pill> {
+    let on_annotation_bar = s.hover_ann is .Some(_)
+    let (label, index) = if s.hover_ann is .Some(i) {
+        (annotation_tooltip(i), i.to_u64())
+    } else if s.hover_act is .Some(i) {
+        (action_tooltip(i), i.to_u64())
     } else {
-        match s.hover_act {
-            .Some(i) => action_tooltip(i),
-            .None => "",
-        }
+        return .None
     }
-    if label.len() == 0 { return }
-
-    let font_pt = 11.0
-    let font_px = font_pt * s.scale
-    let tw_logic = font.measure_px(label, font_px) / s.scale
-    let lh_logic = font.line_height_px(font_px) / s.scale
-    let index = if annotation_tip {
-        match s.hover_ann { .Some(i) => i.to_u64(), .None => 0u64 }
-    } else {
-        match s.hover_act { .Some(i) => i.to_u64(), .None => 0u64 }
-    }
-    let r = pluck.layout.tooltip_rect(s.selection, s.bounds(), annotation_tip, index, tw_logic, lh_logic)
-    let rp = px_rect(r, s.scale)
-    f.fill_rounded(rp, 6.0 * s.scale, tooltip_bg())
-    draw_label_centered(mut f, font, r, label, font_pt, s.scale, white())
+    if label.len() == 0 { return .None }
+    let (tw, lh) = text_size_logical(font, label, 11.0, s.scale)
+    let rect = pluck.layout.tooltip_rect(s.selection, s.bounds(), on_annotation_bar, index, tw, lh)
+    .Some(Pill { rect, text: label, font_pt: 11.0, radius_pt: 6.0, background: tooltip_bg() })
 }
 
 // ---------------------------------------------------------------------------
@@ -463,95 +430,407 @@ fn draw_text_editor(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.s
     f.fill_rect_px(cx, cy, caret_w, caret_h, color)
 }
 
+/// Which chrome is on screen, worked out once per frame and shared by every repainted region.
+struct Chrome {
+    border: bool,
+    handles: bool,
+    toolbars: bool,
+    palette: bool,
+    pills: Vec<Pill>,
+}
+
+fn chrome_of(s: pluck.session.CaptureSession, font: pluck.font.Font, now_ms: i64) -> Chrome {
+    let full = s.is_full_selection()
+    let border = s.selection.w > 0.5 && s.selection.h > 0.5 && !full
+    let pills = Vec.new<Pill>()
+    if border { pills.push(badge_pill(font, s)) }
+    if select_hint_visible(s) { pills.push(select_hint_pill(font, s)) }
+    if hint_visible(s, now_ms) { pills.push(hint_pill(font, s)) }
+    if s.has_selection {
+        match tooltip_pill(font, s) {
+            .Some(p) => pills.push(move p),
+            .None => {}
+        }
+    }
+    Chrome {
+        border,
+        handles: s.has_selection && (border || full),
+        toolbars: s.has_selection,
+        palette: s.has_selection && s.palette_open,
+        pills,
+    }
+}
+
+/// Pixel bounds of a floating card including its shadow.
+fn card_bounds(r: pluck.geometry.Rect, scale: f64) -> pluck.geometry.PixelRect {
+    pluck.geometry.to_pixels(r, scale).inflated(round_half_up(9.0 * scale) + 3)
+}
+
+fn border_strips(sel: pluck.geometry.PixelRect, scale: f64) -> [pluck.geometry.PixelRect; 4] {
+    let t = std.num.max(round_half_up(scale), 1i64)
+    [
+        pluck.geometry.PixelRect { x: sel.x, y: sel.y, w: sel.w, h: t },
+        pluck.geometry.PixelRect { x: sel.x, y: sel.y + sel.h - t, w: sel.w, h: t },
+        pluck.geometry.PixelRect { x: sel.x, y: sel.y, w: t, h: sel.h },
+        pluck.geometry.PixelRect { x: sel.x + sel.w - t, y: sel.y, w: t, h: sel.h },
+    ]
+}
+
+fn chrome_rects(s: pluck.session.CaptureSession, chrome: Chrome) -> Vec<pluck.geometry.PixelRect> {
+    let out = Vec.new<pluck.geometry.PixelRect>()
+    if chrome.border {
+        for strip in border_strips(pluck.geometry.to_pixels(s.selection, s.scale), s.scale) {
+            out.push(strip.inflated(1i64))
+        }
+    }
+    if chrome.handles {
+        let reach = std.num.max(round_half_up(10.0 * s.scale), 6i64) / 2 + 3
+        for p in s.handle_positions() {
+            let center = pluck.geometry.PixelRect { x: round_half_up(p.x * s.scale), y: round_half_up(p.y * s.scale), w: 0, h: 0 }
+            out.push(center.inflated(reach))
+        }
+    }
+    if chrome.toolbars {
+        out.push(card_bounds(pluck.layout.annotation_toolbar_rect(s.selection, s.bounds()), s.scale))
+        out.push(card_bounds(pluck.layout.action_toolbar_rect(s.selection, s.bounds()), s.scale))
+    }
+    if chrome.palette {
+        out.push(card_bounds(pluck.layout.palette_rect(s.selection, s.bounds()), s.scale))
+    }
+    for p in chrome.pills.view_of() {
+        out.push(pill_bounds(p, s.scale))
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Damage tracking
+// ---------------------------------------------------------------------------
+
+/// Add a region to repaint, merging it into an existing one when that costs no extra pixels.
+/// Regions may overlap: each is rebuilt from the base image, so nothing is ever blended twice.
+fn add_damage(mut damage: Vec<pluck.geometry.PixelRect>, r: pluck.geometry.PixelRect, w: i64, h: i64) {
+    let c = r.clipped(w, h)
+    if c.is_empty() { return }
+    let i = 0u64
+    while i < damage.len() {
+        let u = damage[i].union(c)
+        if u.w * u.h <= damage[i].w * damage[i].h + c.w * c.h {
+            damage[i] = u
+            return
+        }
+        i += 1
+    }
+    damage.push(c)
+}
+
+fn add_all(mut damage: Vec<pluck.geometry.PixelRect>, rects: [pluck.geometry.PixelRect], w: i64, h: i64) {
+    for r in rects {
+        add_damage(mut damage, r, w, h)
+    }
+}
+
+/// Add the parts of `a` that are outside `b`.
+fn add_difference(mut damage: Vec<pluck.geometry.PixelRect>, a: pluck.geometry.PixelRect, b: pluck.geometry.PixelRect, w: i64, h: i64) {
+    if a.is_empty() { return }
+    let ax1 = a.x + a.w
+    let ay1 = a.y + a.h
+    let ix0 = std.num.max(a.x, b.x)
+    let iy0 = std.num.max(a.y, b.y)
+    let ix1 = std.num.min(ax1, b.x + b.w)
+    let iy1 = std.num.min(ay1, b.y + b.h)
+    if ix0 >= ix1 || iy0 >= iy1 {
+        add_damage(mut damage, a, w, h)
+        return
+    }
+    add_damage(mut damage, pluck.geometry.PixelRect { x: a.x, y: a.y, w: a.w, h: iy0 - a.y }, w, h)
+    add_damage(mut damage, pluck.geometry.PixelRect { x: a.x, y: iy1, w: a.w, h: ay1 - iy1 }, w, h)
+    add_damage(mut damage, pluck.geometry.PixelRect { x: a.x, y: iy0, w: ix0 - a.x, h: iy1 - iy0 }, w, h)
+    add_damage(mut damage, pluck.geometry.PixelRect { x: ix1, y: iy0, w: ax1 - ix1, h: iy1 - iy0 }, w, h)
+}
+
+const DRAFT_PIECE_PX: f64 = 192.0;
+
+/// Tight bounds for a two-point shape: a long diagonal becomes a chain of small boxes and a
+/// rectangle becomes its four edges, instead of one box covering the untouched middle.
+fn shape_rects(a: pluck.annotation.Annotation, scale: f64) -> Vec<pluck.geometry.PixelRect> {
+    let out = Vec.new<pluck.geometry.PixelRect>()
+    if a.points.len() < 2 { return out }
+    let p0 = a.points[0]
+    let p1 = a.points[1]
+    if a.kind == .Rect {
+        // The outline grows inward from the dragged corners, so allow a full width either side.
+        let c1 = pluck.geometry.Point.new(p1.x, p0.y)
+        let c3 = pluck.geometry.Point.new(p0.x, p1.y)
+        let w = a.width * 2.0
+        out.push(pluck.render.segment_bounds(p0, c1, w, scale))
+        out.push(pluck.render.segment_bounds(c3, p1, w, scale))
+        out.push(pluck.render.segment_bounds(p0, c3, w, scale))
+        out.push(pluck.render.segment_bounds(c1, p1, w, scale))
+        return out
+    }
+    let extra = if a.kind == .Arrow { pluck.render.arrow_head_reach(a.width, scale) } else { 0i64 }
+    let longest = std.f64.max(std.f64.abs(p1.x - p0.x), std.f64.abs(p1.y - p0.y)) * scale
+    let n = std.f64.clamp(std.f64.ceil(longest / DRAFT_PIECE_PX), 1.0, 24.0)
+    let k = 0.0
+    while k < n {
+        let q0 = pluck.geometry.Point.new(p0.x + (p1.x - p0.x) * k / n, p0.y + (p1.y - p0.y) * k / n)
+        let q1 = pluck.geometry.Point.new(p0.x + (p1.x - p0.x) * (k + 1.0) / n, p0.y + (p1.y - p0.y) * (k + 1.0) / n)
+        out.push(pluck.render.segment_bounds(q0, q1, a.width, scale).inflated(extra))
+        k += 1.0
+    }
+    out
+}
+
+/// The pixels cut out of the dim; empty while there is no visible selection.
+fn cutout(selection: pluck.geometry.Rect, scale: f64, w: i64, h: i64) -> pluck.geometry.PixelRect {
+    if selection.w <= 0.5 || selection.h <= 0.5 { return pluck.geometry.PixelRect { x: 0, y: 0, w: 0, h: 0 } }
+    pluck.geometry.to_pixels(selection, scale).clipped(w, h)
+}
+
+fn same_rect(a: pluck.geometry.Rect, b: pluck.geometry.Rect) -> bool {
+    a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+}
+
+fn stroke_rects(a: pluck.annotation.Annotation, font: pluck.font.Font, scale: f64) -> Vec<pluck.geometry.PixelRect> {
+    if a.is_freehand() || a.kind == .Text {
+        let out = Vec.new<pluck.geometry.PixelRect>()
+        out.push(pluck.render.annotation_bounds(font, a, scale))
+        return out
+    }
+    shape_rects(a, scale)
+}
+
+/// Damage the difference between the draft as last painted and `a`, its current form. A growing
+/// freehand stroke only adds its newest segments. Returns the pixel rects `a` covers.
+fn add_stroke_damage(
+    mut damage: Vec<pluck.geometry.PixelRect>,
+    a: pluck.annotation.Annotation,
+    s: pluck.session.CaptureSession,
+    font: pluck.font.Font,
+    w: i64,
+    h: i64,
+) -> Vec<pluck.geometry.PixelRect> {
+    let rects = stroke_rects(a, font, s.scale)
+    let painted = s.painted.draft_points
+    if a.is_freehand() && s.painted.draft_id == s.draft_id && painted > 0 && a.points.len() >= painted {
+        let i = painted
+        while i < a.points.len() {
+            add_damage(mut damage, pluck.render.segment_bounds(a.points[i - 1], a.points[i], a.width, s.scale), w, h)
+            i += 1
+        }
+    } else {
+        add_all(mut damage, s.painted.draft_rects.view_of(), w, h)
+        add_all(mut damage, rects.view_of(), w, h)
+    }
+    rects
+}
+
+/// Work out which pixels differ from the last painted frame, and remember the new state.
+fn collect_damage(mut s: pluck.session.CaptureSession, font: pluck.font.Font, chrome: Chrome, now_ms: i64) -> Vec<pluck.geometry.PixelRect> {
+    let w = s.pixel_w.to_i64()
+    let h = s.pixel_h.to_i64()
+    let damage = Vec.new<pluck.geometry.PixelRect>()
+    let key = pluck.session.ChromeKey {
+        tool: s.tool,
+        color_index: s.color_index,
+        hover_ann: s.hover_ann,
+        hover_act: s.hover_act,
+        hover_swatch: s.hover_swatch,
+        palette_open: s.palette_open,
+        can_undo: s.history.can_undo(),
+        hint_visible: hint_visible(s, now_ms),
+    }
+
+    // One committed or undone annotation touches only its own pixels. Anything bigger, or a
+    // first paint, repaints everything.
+    let committed = s.history.len()
+    let known = s.painted.committed.len()
+    let unchanged = s.painted.revision == s.history.revision
+    let one_step = s.painted.revision + 1 == s.history.revision
+    let pushed = one_step && committed == known + 1 && s.draft.len() == 0
+    let popped = one_step && committed + 1 == known
+    let repaint_all = !s.painted.valid || !(unchanged || pushed || popped)
+    if repaint_all {
+        damage.push(pluck.geometry.PixelRect { x: 0, y: 0, w, h })
+    }
+
+    // The dim cutout: only the pixels that moved in or out of it.
+    let moved = !same_rect(s.painted.selection, s.selection)
+    if moved && !repaint_all && !s.full_mode {
+        let before = cutout(s.painted.selection, s.scale, w, h)
+        let after = cutout(s.selection, s.scale, w, h)
+        add_difference(mut damage, before, after, w, h)
+        add_difference(mut damage, after, before, w, h)
+    }
+
+    // Border, handles, toolbars and pills: where they were, and where they are now.
+    if repaint_all || moved || s.painted.has_selection != s.has_selection || s.painted.key != key || s.painted.hint_text != s.hint_text {
+        let rects = chrome_rects(s, chrome)
+        if !repaint_all {
+            add_all(mut damage, s.painted.chrome_rects.view_of(), w, h)
+            add_all(mut damage, rects.view_of(), w, h)
+        }
+        s.painted.chrome_rects = move rects
+        s.painted.hint_text = s.hint_text.clone()
+    }
+
+    if popped && !repaint_all {
+        add_damage(mut damage, s.painted.committed[known - 1], w, h)
+    }
+    if repaint_all { s.painted.committed.clear() }
+    s.painted.committed.truncate(committed)
+    while s.painted.committed.len() < committed {
+        let next = s.painted.committed.len()
+        s.painted.committed.push(pluck.render.annotation_bounds(font, s.history.undo_stack[next], s.scale))
+    }
+
+    // The stroke being drawn, or the one just committed: it keeps its place on top of the stack,
+    // so releasing the mouse changes no more pixels than one more drag step would.
+    let drawing = s.draft.len() > 0
+    let draft_rects = Vec.new<pluck.geometry.PixelRect>()
+    if !repaint_all {
+        if drawing {
+            draft_rects = add_stroke_damage(mut damage, s.draft[0], s, font, w, h)
+        } else if pushed {
+            let _ = add_stroke_damage(mut damage, s.history.undo_stack[committed - 1], s, font, w, h)
+        } else {
+            add_all(mut damage, s.painted.draft_rects.view_of(), w, h)
+        }
+    } else if drawing {
+        draft_rects = stroke_rects(s.draft[0], font, s.scale)
+    }
+    let points = if drawing { s.draft[0].points.len() } else { 0u64 }
+
+    // The inline text editor, with room for its caret.
+    let text_rects = Vec.new<pluck.geometry.PixelRect>()
+    if s.text_active {
+        text_rects.push(pluck.render.text_bounds(font, s.text_pos, s.text_buf, s.font_size, s.scale))
+    }
+    if !repaint_all {
+        add_all(mut damage, s.painted.text_rects.view_of(), w, h)
+        add_all(mut damage, text_rects.view_of(), w, h)
+    }
+
+    s.painted.valid = true
+    s.painted.selection = s.selection
+    s.painted.has_selection = s.has_selection
+    s.painted.key = key
+    s.painted.revision = s.history.revision
+    s.painted.draft_id = s.draft_id
+    s.painted.draft_points = points
+    s.painted.draft_rects = move draft_rects
+    s.painted.text_rects = move text_rects
+    damage
+}
+
+/// Restore the frozen screenshot (45% dimmed outside the selection) inside the clip.
+fn paint_base(mut f: pluck.render.Frame, s: pluck.session.CaptureSession) {
+    let c = f.clip
+    let row = f.w.to_u64() * 4u64
+    let hole = cutout(s.selection, s.scale, f.w.to_i64(), f.h.to_i64())
+    // Columns [c.x0, a) and [b, c.x1) are dimmed; [a, b) shows the screenshot.
+    let a = std.num.clamp(hole.x, c.x0, c.x1)
+    let b = std.num.clamp(hole.x + hole.w, a, c.x1)
+    let y = c.y0
+    while y < c.y1 {
+        let base = y.to_u64() * row
+        let x0 = base + c.x0.to_u64() * 4u64
+        let x1 = base + c.x1.to_u64() * 4u64
+        if s.full_mode {
+            let _ = std.slice.copy_bytes(mut f.pixels.slice_mut(x0, x1), s.screenshot.view_of()[x0..x1])
+        } else if y < hole.y || y >= hole.y + hole.h || a >= b {
+            let _ = std.slice.copy_bytes(mut f.pixels.slice_mut(x0, x1), s.dimmed_screen.view_of()[x0..x1])
+        } else {
+            let xa = base + a.to_u64() * 4u64
+            let xb = base + b.to_u64() * 4u64
+            let _ = std.slice.copy_bytes(mut f.pixels.slice_mut(x0, xa), s.dimmed_screen.view_of()[x0..xa])
+            let _ = std.slice.copy_bytes(mut f.pixels.slice_mut(xa, xb), s.screenshot.view_of()[xa..xb])
+            let _ = std.slice.copy_bytes(mut f.pixels.slice_mut(xb, x1), s.dimmed_screen.view_of()[xb..x1])
+        }
+        y += 1
+    }
+}
+
+/// Bring `s.frame` up to date, repainting only what changed since the last call. The repainted
+/// regions are left in `s.damage`. The result is always identical to painting from scratch.
 pub fn draw_overlay(mut s: pluck.session.CaptureSession, font: pluck.font.Font, now_ms: i64) {
+    s.damage.clear()
     if !s.active || s.pixel_w == 0 || s.pixel_h == 0 { return }
+
+    let n = s.screenshot.len()
+    if !s.full_mode && s.dimmed_screen.len() != n {
+        s.dimmed_screen = Vec.filled<u8>(n, 0u8)
+        let _ = std.slice.copy_bytes(mut s.dimmed_screen.slice_mut(0, n), s.screenshot.view_of())
+        let empty = pluck.geometry.PixelRect { x: 0, y: 0, w: 0, h: 0 }
+        pluck.render.dim_outside_45_pixels(mut s.dimmed_screen.slice_mut(0, n), s.pixel_w, s.pixel_h, empty)
+    }
+
+    let chrome = chrome_of(s, font, now_ms)
+    let damage = collect_damage(mut s, font, chrome, now_ms)
 
     // Move the frame out so helpers can borrow the session and mutate pixels without aliasing.
     let f = std.mem.take(mut s.frame)
-
-    // 1-2. Frozen screenshot base with the 45% dim.
-    // A pre-dimmed full screen is cached once; small selections copy the cutout from the
-    // original (proportional to selection area), large selections dim the smaller outside.
-    if s.full_mode {
-        f.copy_from(s.screenshot.view_of())
-    } else {
-        let sel_valid = s.selection.w > 0.5 && s.selection.h > 0.5
-        let same_sel = approx_rect_equal(s.backdrop_selection, s.selection)
-        let need_rebuild = !s.backdrop_valid || !same_sel || s.backdrop.len() != s.screenshot.len()
-        if need_rebuild {
-            let n = s.screenshot.len()
-            if s.backdrop.len() != n {
-                s.backdrop = Vec.filled<u8>(n, 0u8)
-            }
-            if s.dimmed_screen.len() != n {
-                s.dimmed_screen = Vec.filled<u8>(n, 0u8)
-                let _ = std.slice.copy_bytes(mut s.dimmed_screen.slice_mut(0, n), s.screenshot.view_of())
-                let empty = pluck.geometry.PixelRect { x: 0, y: 0, w: 0, h: 0 }
-                pluck.render.dim_outside_45_pixels(mut s.dimmed_screen.slice_mut(0, n), s.pixel_w, s.pixel_h, empty)
-            }
-            if !sel_valid {
-                let _ = std.slice.copy_bytes(mut s.backdrop.slice_mut(0, n), s.dimmed_screen.view_of())
-            } else {
-                let sel_px = pluck.geometry.to_pixels(s.selection, s.scale)
-                let fw = s.pixel_w.to_i64()
-                let fh = s.pixel_h.to_i64()
-                let sx0 = std.num.clamp(sel_px.x, 0i64, fw)
-                let sy0 = std.num.clamp(sel_px.y, 0i64, fh)
-                let sx1 = std.num.clamp(sel_px.x + sel_px.w, 0i64, fw)
-                let sy1 = std.num.clamp(sel_px.y + sel_px.h, 0i64, fh)
-                let sel_area = std.num.max(sx1 - sx0, 0i64) * std.num.max(sy1 - sy0, 0i64)
-                let total_area = fw * fh
-                if sel_area * 2i64 <= total_area {
-                    let _ = std.slice.copy_bytes(mut s.backdrop.slice_mut(0, n), s.dimmed_screen.view_of())
-                    copy_region(mut s.backdrop.slice_mut(0, n), s.screenshot.view_of(), s.pixel_w, s.pixel_h, sel_px)
-                } else {
-                    let _ = std.slice.copy_bytes(mut s.backdrop.slice_mut(0, n), s.screenshot.view_of())
-                    pluck.render.dim_outside_45_pixels(mut s.backdrop.slice_mut(0, n), s.pixel_w, s.pixel_h, sel_px)
-                }
-            }
-            s.backdrop_valid = true
-            s.backdrop_selection = s.selection
-        }
-        f.copy_from(s.backdrop.view_of())
+    for r in damage.view_of() {
+        f.set_clip(r)
+        paint_region(mut f, s, font, chrome)
     }
+    f.reset_clip()
+    s.frame = f
+    s.damage = move damage
+}
 
-    // 3. Annotations in display coordinates.
+/// Paint every layer, bottom to top, inside the frame's clip.
+fn paint_region(
+    mut f: pluck.render.Frame,
+    s: pluck.session.CaptureSession,
+    font: pluck.font.Font,
+    chrome: Chrome,
+) {
+    // 1. Frozen screenshot with the dim cutout.
+    paint_base(mut f, s)
+
+    // 2. Annotations in display coordinates.
     let t = pluck.render.Transform.new(s.scale, 0.0, 0.0)
-    for a in s.history.undo_stack.view_of() {
-        f.draw_annotation(font, a, t)
+    let i = 0u64
+    while i < s.painted.committed.len() {
+        if f.clip_touches(s.painted.committed[i]) {
+            f.draw_annotation(font, s.history.undo_stack[i], t)
+        }
+        i += 1
     }
     for a in s.draft.view_of() {
         f.draw_annotation(font, a, t)
     }
     draw_text_editor(mut f, font, s)
 
-    // 4. Selection chrome.
-    let full_display_selection = s.is_full_selection()
-    let has_box = s.selection.w > 0.5 && s.selection.h > 0.5 && !full_display_selection
-    if has_box {
-        draw_selection_border(mut f, s.selection, s.scale)
-        if s.has_selection {
-            draw_handles(mut f, s.handle_positions(), s.scale)
+    // 3. Selection border and handles.
+    if chrome.border {
+        let touched = false
+        for strip in border_strips(pluck.geometry.to_pixels(s.selection, s.scale), s.scale) {
+            if f.clip_touches(strip) { touched = true }
         }
-        draw_badge(mut f, font, s)
-    } else if full_display_selection && s.has_selection {
-        // Full Area / Cmd+A: show the eight handles nudged inside the screen edges.
+        if touched { draw_selection_border(mut f, s.selection, s.scale) }
+    }
+    if chrome.handles {
         draw_handles(mut f, s.handle_positions(), s.scale)
     }
 
-    // 5. Initial hint before the first drag.
-    draw_select_hint(mut f, font, s)
-
-    // 6. Floating toolbars.
-    if s.has_selection {
-        draw_annotation_toolbar(mut f, s)
-        draw_action_toolbar(mut f, s)
-        if s.palette_open {
-            draw_palette(mut f, s)
+    // 4. Floating toolbars.
+    if chrome.toolbars {
+        if f.clip_touches(card_bounds(pluck.layout.annotation_toolbar_rect(s.selection, s.bounds()), s.scale)) {
+            draw_annotation_toolbar(mut f, s)
         }
-        draw_hint_pill(mut f, font, s, now_ms)
-        draw_tooltip(mut f, font, s)
+        if f.clip_touches(card_bounds(pluck.layout.action_toolbar_rect(s.selection, s.bounds()), s.scale)) {
+            draw_action_toolbar(mut f, s)
+        }
+    }
+    if chrome.palette && f.clip_touches(card_bounds(pluck.layout.palette_rect(s.selection, s.bounds()), s.scale)) {
+        draw_palette(mut f, s)
     }
 
-    s.frame = f
+    // 5. Badge, hints and tooltip.
+    for p in chrome.pills.view_of() {
+        draw_pill(mut f, font, p, s.scale)
+    }
 }
