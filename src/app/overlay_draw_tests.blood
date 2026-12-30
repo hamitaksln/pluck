@@ -1,0 +1,149 @@
+namespace pluck.overlay_draw.tests
+
+/// Draw incrementally, then again from scratch, and count the pixel bytes that differ.
+fn incremental_mismatch(mut s: pluck.session.CaptureSession, font: pluck.font.Font, now_ms: i64) -> u64 {
+    pluck.overlay_draw.draw_overlay(mut s, font, now_ms)
+    let incremental = s.frame.pixels.clone()
+    s.painted.valid = false
+    pluck.overlay_draw.draw_overlay(mut s, font, now_ms)
+    let wrong = 0u64
+    let i = 0u64
+    while i < incremental.len() {
+        if incremental[i] != s.frame.pixels[i] { wrong += 1 }
+        i += 1
+    }
+    wrong
+}
+
+fn pt(x: f64, y: f64) -> pluck.geometry.Point { pluck.geometry.Point.new(x, y) }
+
+/// Several frames per gesture so damage has to accumulate correctly.
+fn drag(mut s: pluck.session.CaptureSession, font: pluck.font.Font, a: pluck.geometry.Point, b: pluck.geometry.Point) -> u64 {
+    let wrong = 0u64
+    let _ = s.on_mouse_down(a, 0, 0)
+    pluck.overlay_draw.draw_overlay(mut s, font, 0)
+    let i = 1u64
+    while i <= 6 {
+        let k = i.to_f64() / 6.0
+        s.on_mouse_drag(pt(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k + std.f64.sin(k * 5.0) * 30.0), 0)
+        // Two of three frames stay purely incremental before the comparison resets the frame.
+        if i % 3 == 0 {
+            wrong += incremental_mismatch(mut s, font, 0)
+        } else {
+            pluck.overlay_draw.draw_overlay(mut s, font, 0)
+        }
+        i += 1
+    }
+    s.on_mouse_up(b, 0)
+    wrong + incremental_mismatch(mut s, font, 0)
+}
+
+test "incremental repaint matches a full repaint while selecting, resizing and moving" {
+    let font = pluck.font.Font.load()
+    let s = pluck.preview.synthetic_session(font)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    assert drag(mut s, font, pt(200.0, 120.0), pt(620.0, 430.0)) == 0
+    assert drag(mut s, font, pt(620.0, 430.0), pt(500.0, 300.0)) == 0
+    assert drag(mut s, font, pt(300.0, 200.0), pt(420.0, 330.0)) == 0
+    // Clicking outside starts a new selection.
+    assert drag(mut s, font, pt(880.0, 560.0), pt(40.0, 30.0)) == 0
+}
+
+test "incremental repaint matches a full repaint for every drawing tool" {
+    let font = pluck.font.Font.load()
+    let s = pluck.preview.synthetic_session(font)
+    s.selection = pluck.geometry.Rect.new(100.0, 60.0, 700.0, 460.0)
+    s.has_selection = true
+    let tools: [pluck.annotation.Tool; 5] = [.Pen, .Line, .Arrow, .Rect, .Highlighter]
+    for tool in tools {
+        s.tool = tool
+        s.stroke_width = 9.0
+        assert drag(mut s, font, pt(700.0, 470.0), pt(180.0, 130.0)) == 0
+        assert drag(mut s, font, pt(200.0, 300.0), pt(600.0, 300.0)) == 0
+    }
+    // Ten strokes, minus the zero-height rectangle, which is discarded on release.
+    assert s.history.len() == 9
+    // Moving the area over committed shapes, then undoing one.
+    s.tool = .None
+    assert drag(mut s, font, pt(400.0, 250.0), pt(380.0, 290.0)) == 0
+    assert s.history.undo()
+    assert incremental_mismatch(mut s, font, 0) == 0
+    assert s.history.redo()
+    assert incremental_mismatch(mut s, font, 0) == 0
+    assert s.history.undo() && s.history.undo()
+    assert incremental_mismatch(mut s, font, 0) == 0
+}
+
+test "committing a stroke and starting the next one between frames repaints correctly" {
+    let font = pluck.font.Font.load()
+    let s = pluck.preview.synthetic_session(font)
+    s.selection = pluck.geometry.Rect.new(100.0, 60.0, 700.0, 460.0)
+    s.has_selection = true
+    s.tool = .Pen
+    let _ = s.on_mouse_down(pt(200.0, 200.0), 0, 0)
+    s.on_mouse_drag(pt(300.0, 240.0), 0)
+    pluck.overlay_draw.draw_overlay(mut s, font, 0)
+    // Coalesced input: release, press and drag all land in one frame.
+    s.on_mouse_up(pt(330.0, 280.0), 0)
+    let _ = s.on_mouse_down(pt(500.0, 200.0), 0, 0)
+    s.on_mouse_drag(pt(560.0, 380.0), 0)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    // Switching tools mid-stroke drops the draft.
+    let _ = s.on_key_down(37, 0, "l", 0)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    // A click without a drag leaves nothing behind.
+    s.tool = .Highlighter
+    let _ = s.on_mouse_down(pt(400.0, 300.0), 0, 0)
+    pluck.overlay_draw.draw_overlay(mut s, font, 0)
+    s.on_mouse_up(pt(400.0, 300.0), 0)
+    assert incremental_mismatch(mut s, font, 0) == 0
+}
+
+test "incremental repaint matches a full repaint for hover, palette, hint and text" {
+    let font = pluck.font.Font.load()
+    let s = pluck.preview.synthetic_session(font)
+    s.selection = pluck.geometry.Rect.new(200.0, 150.0, 460.0, 310.0)
+    s.has_selection = true
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.hover_ann = .Some(2)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.hover_ann = .None
+    s.hover_act = .Some(1)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.hover_act = .None
+    s.palette_open = true
+    s.hover_swatch = .Some(4)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.palette_open = false
+    s.hover_swatch = .None
+    s.tool = .Text
+    s.on_scroll(3.0, 0)
+    assert incremental_mismatch(mut s, font, 10) == 0
+    // The hint expires on its own.
+    assert incremental_mismatch(mut s, font, 5000) == 0
+    let _ = s.on_mouse_down(pt(300.0, 300.0), 0, 0)
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.text_buf = "Wide gW text @@"
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.text_buf = "W"
+    assert incremental_mismatch(mut s, font, 0) == 0
+    s.text_active = false
+    assert incremental_mismatch(mut s, font, 0) == 0
+}
+
+test "an unchanged session repaints nothing and a small drag repaints little" {
+    let font = pluck.font.Font.load()
+    let s = pluck.preview.synthetic_session(font)
+    let _ = s.on_mouse_down(pt(100.0, 100.0), 0, 0)
+    s.on_mouse_drag(pt(600.0, 400.0), 0)
+    pluck.overlay_draw.draw_overlay(mut s, font, 0)
+    pluck.overlay_draw.draw_overlay(mut s, font, 0)
+    assert s.damage.len() == 0
+    s.on_mouse_drag(pt(604.0, 403.0), 0)
+    pluck.overlay_draw.draw_overlay(mut s, font, 0)
+    let area = 0i64
+    for r in s.damage.view_of() {
+        area += r.w * r.h
+    }
+    assert area > 0 && area * 10 < s.pixel_w.to_i64() * s.pixel_h.to_i64()
+}

@@ -28,7 +28,7 @@ pub fn flatten(s: pluck.session.CaptureSession, font: pluck.font.Font) -> Flatte
     let wu = w.to_u64()
     let hu = h.to_u64()
     let row_bytes = wu * 4u64
-    let frame = pluck.render.Frame { w: w.to_u32(), h: h.to_u32(), pixels: Vec.filled<u8>(row_bytes * hu, 0u8) }
+    let frame = pluck.render.Frame.new(w.to_u32(), h.to_u32())
     let src = s.screenshot.view_of()
     let rows = 0u64
     while rows < hu {

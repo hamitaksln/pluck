@@ -83,7 +83,8 @@ pub extern service Bridge {
     fn capture_active(mut buf: [u8]) -> i32 = "pluck_capture_active"
     fn prefetch_capture() = "pluck_prefetch_capture"
     fn overlay_open(pixels: [u8], width: i32, height: i32, scale: f64, full_mode: i32) -> i32 = "pluck_overlay_open"
-    fn overlay_present(pixels: [u8], width: i32, height: i32) -> i32 = "pluck_overlay_present"
+    fn overlay_present(pixels: [u8], width: i32, height: i32, rects: [i32]) -> i32 = "pluck_overlay_present"
+    fn overlay_frame_delay() -> i32 = "pluck_overlay_frame_delay"
     fn overlay_close() = "pluck_overlay_close"
     fn overlay_set_cursor(kind: i32) = "pluck_overlay_set_cursor"
     fn debug_overlay_visible() -> i32 = "pluck_debug_overlay_visible"
@@ -94,6 +95,7 @@ pub extern service Bridge {
     fn debug_post_mouse(kind: i32, x: f64, y: f64, mods: i32) = "pluck_debug_post_mouse"
     fn debug_push_pointer(kind: i32, a: i32, b: i64, c: i64, x: f64, y: f64, dx: f64, dy: f64) = "pluck_debug_push_pointer"
     fn debug_push_text_key(key_code: i64, mods: i64, text: [u8]) = "pluck_debug_push_text_key"
+    fn debug_flush() = "pluck_debug_flush"
     fn now_ms() -> i64 = "pluck_now_ms"
     fn clipboard_write_png(png: [u8]) -> i32 = "pluck_clipboard_write_png"
     fn save_panel(hint: [u8], mut out_path: [u8]) -> i32 = "pluck_save_panel"
@@ -199,8 +201,15 @@ pub fn overlay_open(pixels: [u8], width: u32, height: u32, scale: f64, full_mode
     Bridge.overlay_open(pixels, width.to_i32(), height.to_i32(), scale, full)
 }
 
-pub fn overlay_present(pixels: [u8], width: u32, height: u32) -> i32 needs { Bridge } {
-    Bridge.overlay_present(pixels, width.to_i32(), height.to_i32())
+/// Show the frame; `rects` lists x, y, w, h of every region changed since the previous call.
+/// Returns 1 when no surface is free yet: call again shortly (the regions are remembered).
+pub fn overlay_present(pixels: [u8], width: u32, height: u32, rects: [i32]) -> i32 needs { Bridge } {
+    Bridge.overlay_present(pixels, width.to_i32(), height.to_i32(), rects)
+}
+
+/// Milliseconds to wait before presenting again would reach the screen (0 = now).
+pub fn overlay_frame_delay() -> i32 needs { Bridge } {
+    Bridge.overlay_frame_delay()
 }
 
 pub fn overlay_close() needs { Bridge } {
@@ -293,4 +302,9 @@ pub fn debug_post_key(key_code: u32, chars: str, mods: u32) needs { Bridge } {
 
 pub fn debug_post_mouse(kind: i32, x: f64, y: f64, mods: u32) needs { Bridge } {
     Bridge.debug_post_mouse(kind, x, y, mods.to_i32())
+}
+
+/// Commit pending Core Animation changes now, so the perf probe can time them.
+pub fn debug_flush() needs { Bridge } {
+    Bridge.debug_flush()
 }

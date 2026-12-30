@@ -12,6 +12,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
+#import <IOSurface/IOSurface.h>
 #import <stdint.h>
 #import <stddef.h>
 #import <string.h>
@@ -850,7 +851,6 @@ int pluck_capture_active(uint8_t *buf, size_t buf_len) {
 
 static NSWindow *g_overlay_window = nil;
 static PluckOverlayView *g_overlay_view = nil;
-static CGImageRef g_overlay_image = NULL;
 static NSCursor *g_overlay_cursor = nil;
 
 @interface PluckOverlayView : NSView
@@ -945,28 +945,146 @@ static void pluck_free_pixels(void *info, const void *data, size_t size) {
     free((void *)data);
 }
 
-static int pluck_present_pixels(const uint8_t *pixels, size_t len, int32_t width, int32_t height) {
+// The overlay is shown from a small ring of IOSurfaces that the window server reads directly.
+// Handing Core Animation a new CGImage per frame made it copy and re-upload the whole screen
+// (~17 ms at 3440x1440); with surfaces only the pixels that changed are written.
+#define PLUCK_SURFACE_MAX 4
+#define PLUCK_DIRTY_MAX 256
+
+typedef struct { int32_t x, y, w, h; } PluckRect;
+
+typedef struct {
+    IOSurfaceRef surface;
+    uint64_t presented;             // Sequence number of its last present.
+    BOOL all_dirty;                 // Needs a full copy.
+    int dirty_count;                // Otherwise: regions that changed since it was last shown.
+    PluckRect dirty[PLUCK_DIRTY_MAX];
+} PluckSurface;
+
+static PluckSurface g_surfaces[PLUCK_SURFACE_MAX];
+static int g_surface_count = 0;
+static int32_t g_surface_w = 0;
+static int32_t g_surface_h = 0;
+static uint64_t g_present_seq = 0;
+static BOOL g_unpresented = NO;     // The frame has changes no surface has shown yet.
+static double g_last_present_ms = 0.0;
+static double g_frame_interval_ms = 0.0;
+
+static void pluck_surfaces_release(void) {
+    for (int i = 0; i < g_surface_count; i++) {
+        CFRelease(g_surfaces[i].surface);
+    }
+    memset(g_surfaces, 0, sizeof(g_surfaces));
+    g_surface_count = 0;
+    g_unpresented = NO;
+    g_last_present_ms = 0.0;
+}
+
+static PluckSurface *pluck_surface_add(void) {
+    if (g_surface_count >= PLUCK_SURFACE_MAX) return NULL;
+    NSDictionary *props = @{
+        (id)kIOSurfaceWidth: @(g_surface_w),
+        (id)kIOSurfaceHeight: @(g_surface_h),
+        (id)kIOSurfaceBytesPerElement: @4,
+        (id)kIOSurfacePixelFormat: @((uint32_t)kCVPixelFormatType_32BGRA),
+    };
+    IOSurfaceRef surface = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+    if (surface == NULL) return NULL;
+    IOSurfaceSetValue(surface, kIOSurfaceColorSpace, kCGColorSpaceSRGB);
+    PluckSurface *slot = &g_surfaces[g_surface_count++];
+    slot->surface = surface;
+    slot->presented = 0;
+    slot->all_dirty = YES;
+    slot->dirty_count = 0;
+    return slot;
+}
+
+// The least recently shown surface the window server is done with. The two newest are never
+// reused: the server may not have picked them up yet, so IOSurfaceIsInUse can still say no.
+static PluckSurface *pluck_surface_next(void) {
+    PluckSurface *best = NULL;
+    for (int i = 0; i < g_surface_count; i++) {
+        PluckSurface *s = &g_surfaces[i];
+        if (s->presented + 2 > g_present_seq) continue;
+        if (IOSurfaceIsInUse(s->surface)) continue;
+        if (best == NULL || s->presented < best->presented) best = s;
+    }
+    return (best != NULL) ? best : pluck_surface_add();
+}
+
+static void pluck_surface_copy(PluckSurface *s, const uint8_t *pixels, PluckRect r) {
+    size_t src_stride = (size_t)g_surface_w * 4u;
+    size_t dst_stride = IOSurfaceGetBytesPerRow(s->surface);
+    uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(s->surface);
+    for (int32_t y = r.y; y < r.y + r.h; y++) {
+        const uint32_t *restrict src = (const uint32_t *)(const void *)(pixels + (size_t)y * src_stride) + r.x;
+        uint32_t *restrict dst = (uint32_t *)(void *)(base + (size_t)y * dst_stride) + r.x;
+        for (int32_t x = 0; x < r.w; x++) { // RGBA -> BGRA
+            uint32_t v = src[x];
+            dst[x] = (v & 0xFF00FF00u) | ((v >> 16) & 0xFFu) | ((v & 0xFFu) << 16);
+        }
+    }
+}
+
+static void pluck_mark_dirty(const int32_t *rects, size_t count) {
+    for (int i = 0; i < g_surface_count; i++) {
+        PluckSurface *s = &g_surfaces[i];
+        for (size_t k = 0; k < count && !s->all_dirty; k++) {
+            if (s->dirty_count >= PLUCK_DIRTY_MAX) { s->all_dirty = YES; break; }
+            const int32_t *v = rects + k * 4;
+            int32_t x0 = MAX(v[0], 0), y0 = MAX(v[1], 0);
+            int32_t x1 = MIN(v[0] + v[2], g_surface_w), y1 = MIN(v[1] + v[3], g_surface_h);
+            if (x0 >= x1 || y0 >= y1) continue;
+            s->dirty[s->dirty_count++] = (PluckRect){ x0, y0, x1 - x0, y1 - y0 };
+        }
+    }
+    if (count > 0) g_unpresented = YES;
+}
+
+// Show the frame. `rects` holds x,y,w,h for each region changed since the previous call.
+// Returns 1 when every surface is still on its way to the screen: the regions are remembered,
+// so the caller just calls again shortly.
+static int pluck_present_pixels(const uint8_t *pixels, size_t len, int32_t width, int32_t height,
+                                const int32_t *rects, size_t rect_count) {
     if (g_overlay_view == nil) return -1;
     if (width <= 0 || height <= 0) return -2;
-    size_t n = (size_t)width * (size_t)height * 4u;
-    if (len < n) return -2;
-    uint8_t *copy = (uint8_t *)malloc(n);
-    if (copy == NULL) return -3;
-    memcpy(copy, pixels, n);
+    if (len < (size_t)width * (size_t)height * 4u) return -2;
+    if (width != g_surface_w || height != g_surface_h) {
+        pluck_surfaces_release();
+        g_surface_w = width;
+        g_surface_h = height;
+    }
+    pluck_mark_dirty(rects, rect_count);
+    if (!g_unpresented) return 0;
 
-    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, copy, n, pluck_free_pixels);
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGImageRef image = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)width * 4u,
-                                     cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big,
-                                     provider, NULL, false, kCGRenderingIntentDefault);
-    CGDataProviderRelease(provider);
-    CGColorSpaceRelease(cs);
-    if (image == NULL) return -4;
+    PluckSurface *s = pluck_surface_next();
+    if (s == NULL) return (g_surface_count > 0) ? 1 : -3;
+    if (IOSurfaceLock(s->surface, 0, NULL) != kIOReturnSuccess) return -4;
+    if (s->all_dirty) {
+        pluck_surface_copy(s, pixels, (PluckRect){ 0, 0, width, height });
+    } else {
+        for (int i = 0; i < s->dirty_count; i++) pluck_surface_copy(s, pixels, s->dirty[i]);
+    }
+    IOSurfaceUnlock(s->surface, 0, NULL);
+    s->all_dirty = NO;
+    s->dirty_count = 0;
+    s->presented = ++g_present_seq;
+    g_unpresented = NO;
 
-    g_overlay_view.layer.contents = (__bridge id)image;
-    if (g_overlay_image != NULL) CGImageRelease(g_overlay_image);
-    g_overlay_image = image;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_overlay_view.layer.contents = (__bridge id)s->surface;
+    [CATransaction commit];
+    [CATransaction flush]; // Send it now instead of at the end of the run loop turn.
+    g_last_present_ms = pluck_mono_ms();
     return 0;
+}
+
+// Milliseconds until another present is worthwhile. A mouse can report far more often than the
+// display refreshes; frames beyond the refresh rate would only queue up and add latency.
+int pluck_overlay_frame_delay(void) {
+    double left = g_last_present_ms + g_frame_interval_ms - pluck_mono_ms();
+    return (left > 0.0) ? (int)ceil(left) : 0;
 }
 
 void pluck_overlay_close(void) {
@@ -977,10 +1095,7 @@ void pluck_overlay_close(void) {
         if (g_overlay_view != nil) {
             g_overlay_view.layer.contents = nil;
         }
-        if (g_overlay_image != NULL) {
-            CGImageRelease(g_overlay_image);
-            g_overlay_image = NULL;
-        }
+        pluck_surfaces_release();
         g_overlay_cursor = nil;
         [[NSCursor arrowCursor] set];
     }
@@ -1050,7 +1165,13 @@ int pluck_overlay_open(const uint8_t *pixels, size_t len, int32_t width, int32_t
         [g_overlay_window makeFirstResponder:g_overlay_view];
         [g_overlay_cursor set];
 
-        int rc = pluck_present_pixels(pixels, len, width, height);
+        // One millisecond under the refresh period, so pacing never misses a refresh.
+        NSInteger fps = screen.maximumFramesPerSecond;
+        g_frame_interval_ms = 1000.0 / (double)(fps > 0 ? fps : 60) - 1.0;
+
+        pluck_surfaces_release();
+        const int32_t all[4] = { 0, 0, width, height };
+        int rc = pluck_present_pixels(pixels, len, width, height, all, 1);
         if (rc != 0) {
             [g_overlay_window orderOut:nil];
             return rc;
@@ -1059,9 +1180,10 @@ int pluck_overlay_open(const uint8_t *pixels, size_t len, int32_t width, int32_t
     }
 }
 
-int pluck_overlay_present(const uint8_t *pixels, size_t len, int32_t width, int32_t height) {
+int pluck_overlay_present(const uint8_t *pixels, size_t len, int32_t width, int32_t height,
+                          const int32_t *rects, size_t rects_len) {
     @autoreleasepool {
-        return pluck_present_pixels(pixels, len, width, height);
+        return pluck_present_pixels(pixels, len, width, height, rects, rects_len / 4u);
     }
 }
 
@@ -1092,6 +1214,12 @@ int64_t pluck_now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000LL);
+}
+
+void pluck_debug_flush(void) {
+    @autoreleasepool {
+        [CATransaction flush];
+    }
 }
 
 int pluck_debug_overlay_visible(void) {
@@ -1402,10 +1530,7 @@ void pluck_app_shutdown(void) {
             g_overlay_window = nil;
             g_overlay_view = nil;
         }
-        if (g_overlay_image != NULL) {
-            CGImageRelease(g_overlay_image);
-            g_overlay_image = NULL;
-        }
+        pluck_surfaces_release();
         [g_controller shutdown];
         g_controller = nil;
     }

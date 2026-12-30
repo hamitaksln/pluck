@@ -56,7 +56,7 @@ The original product plan is in [`plan.md`](plan.md).
 
 ```sh
 make check          # blood check
-make test           # blood test (46 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
+make test           # blood test (51 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
 make app            # builds build/Pluck.app (binary + Info.plist + stable-identity ad-hoc signature)
 make dmg            # builds dist/Pluck-<version>.dmg (drag-to-Applications installer with Read Me First.txt)
 open build/Pluck.app
@@ -76,6 +76,7 @@ make smoke            # end-to-end menu/settings/hotkey/config smoke (PLUCK_SMOK
 make overlay-smoke    # real AppKit overlay window + synthetic input smoke (PLUCK_OVERLAY_SMOKE=1)
 make real-capture     # real ScreenCaptureKit capture + overlay + annotate + copy-to-clipboard (PLUCK_REAL_CAPTURE=1)
 make capture-probe    # prints display info, permission status, and saves a real capture PNG
+PLUCK_PERF_PROBE=1 ./build/Pluck           # per-frame cost of select/draw drags on the active display
 PLUCK_CAPTURE_TRACE=1 make real-capture   # print capture stage timings
 ```
 
@@ -144,7 +145,7 @@ pluck/
 - **Blood drives the main loop** (`blood build` native): `pluck_pump` waits briefly for AppKit/Carbon events, and all callbacks enqueue flat `PluckEvent`s that Blood drains. No Objective-C callbacks re-enter Blood.
 - **Logical points vs backing pixels**: all selection, annotation, layout and hit-test math is in logical points (top-left origin); scaling happens only when rendering/flattening to the Retina pixel buffer.
 - **UI chrome vs exported image**: the on-screen framebuffer contains dim/border/handles/toolbars for the user; flattening re-crops the original screenshot and re-draws committed annotations (and active text/draft) onto a fresh buffer, so the exported image has no UI chrome and is pixel-identical to the annotation rendering.
-- **Performance**: the main loop drains every queued input event and renders **at most one coalesced frame per batch**, so high-rate mouse/trackpad input never builds a backlog. A pre-dimmed full screen is cached once; small/medium selections copy the cutout from the original, large selections dim the smaller outside region (instead of re-dimming the whole screen per drag event). Measured at 3440×1440: selection drag ~1.36 ms draw + ~0.64 ms present per frame (was ~7.9 + 0.7 ms), pen drag ~1.5 ms draw + ~0.55 ms present; 122 queued drag events coalesce into one frame. ScreenCaptureKit shareable content is prefetched at launch (and refreshed after each capture); a tiny hidden 64×64 warm-up capture primes the screenshot pipeline, the overlay window is pre-created and reused, and the overlay window is a key-capable borderless `NSWindow` so real `NSEvent` key presses (Esc, Cmd/Ctrl+C, Undo, text) reach it. Warm capture-to-overlay time is ~67–75 ms (screenshot ~41–52 ms, sRGB BGRA conversion ~3–6 ms); the very first capture shortly after launch is ~120 ms. Set `PLUCK_CAPTURE_TRACE=1` to print the stage timings.
+- **Performance**: the main loop drains every queued input event and renders **at most one coalesced frame per batch**, so high-rate mouse/trackpad input never builds a backlog, no faster than the display refreshes. Each frame repaints only its damage: `draw_overlay` compares the session with what it painted last (selection cutout strips, border, toolbars, newest stroke segments) and redraws just those regions under a clip, which tests verify is byte-identical to a full repaint. Strokes are rasterized per row, so a long diagonal costs its length rather than its bounding box. The bridge presents through a small ring of IOSurfaces and copies only the changed regions, so Core Animation never re-uploads the whole screen. Measured at 3440×1440 on an M1 Max with `PLUCK_PERF_PROBE=1` (draw + present + commit): median 0.3–4.4 ms and p95 under 8 ms per frame for area selection and every drawing tool, against 19–70 ms before. ScreenCaptureKit shareable content is prefetched at launch (and refreshed after each capture); a tiny hidden 64×64 warm-up capture primes the screenshot pipeline, the overlay window is pre-created and reused, and the overlay window is a key-capable borderless `NSWindow` so real `NSEvent` key presses (Esc, Cmd/Ctrl+C, Undo, text) reach it. Warm capture-to-overlay time is ~67–75 ms (screenshot ~41–52 ms, sRGB BGRA conversion ~3–6 ms); the very first capture shortly after launch is ~120 ms. Set `PLUCK_CAPTURE_TRACE=1` to print the stage timings.
 
 ## Known limitations
 

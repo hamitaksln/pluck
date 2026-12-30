@@ -4,24 +4,29 @@ namespace pluck.history
 pub struct History {
     pub undo_stack: Vec<pluck.annotation.Annotation>,
     pub redo_stack: Vec<pluck.annotation.Annotation>,
+    /// Bumped whenever the committed annotations change, so the renderer knows to repaint them.
+    pub revision: u64,
 }
 
 pub fn History.new() -> History {
     History {
         undo_stack: Vec.new<pluck.annotation.Annotation>(),
         redo_stack: Vec.new<pluck.annotation.Annotation>(),
+        revision: 0,
     }
 }
 
 pub fn History.push(mut h: History, move a: pluck.annotation.Annotation) {
     h.undo_stack.push(move a)
     h.redo_stack.clear()
+    h.revision += 1
 }
 
 pub fn History.undo(mut h: History) -> bool {
     match (try h.undo_stack.pop()) {
         .Ok(a) => {
             h.redo_stack.push(move a)
+            h.revision += 1
             true
         }
         .Err(_) => false,
@@ -32,6 +37,7 @@ pub fn History.redo(mut h: History) -> bool {
     match (try h.redo_stack.pop()) {
         .Ok(a) => {
             h.undo_stack.push(move a)
+            h.revision += 1
             true
         }
         .Err(_) => false,
@@ -53,4 +59,5 @@ pub fn History.len(h: History) -> u64 {
 pub fn History.clear(mut h: History) {
     h.undo_stack.clear()
     h.redo_stack.clear()
+    h.revision += 1
 }

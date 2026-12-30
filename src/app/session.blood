@@ -33,6 +33,56 @@ pub const KEY_S: u32 = 1;
 pub const KEY_Z: u32 = 6;
 pub const KEY_C: u32 = 8;
 
+/// The chrome inputs (besides the selection) that decide what the toolbars and pills look like.
+@derive(Copy, Eq)
+pub struct ChromeKey {
+    pub tool: pluck.annotation.Tool,
+    pub color_index: u64,
+    pub hover_ann: Option<u8>,
+    pub hover_act: Option<u8>,
+    pub hover_swatch: Option<u64>,
+    pub palette_open: bool,
+    pub can_undo: bool,
+    pub hint_visible: bool,
+}
+
+/// What the last `draw_overlay` left in `frame`, so the next one repaints only what changed.
+pub struct Painted {
+    pub valid: bool,
+    pub selection: pluck.geometry.Rect,
+    pub has_selection: bool,
+    pub key: ChromeKey,
+    pub hint_text: str,
+    pub revision: u64,
+    pub draft_id: u64,
+    pub draft_points: u64,
+    pub chrome_rects: Vec<pluck.geometry.PixelRect>,
+    pub draft_rects: Vec<pluck.geometry.PixelRect>,
+    pub text_rects: Vec<pluck.geometry.PixelRect>,
+    /// Pixel bounds of each committed annotation, in stacking order.
+    pub committed: Vec<pluck.geometry.PixelRect>,
+}
+
+pub fn Painted.nothing() -> Painted {
+    Painted {
+        valid: false,
+        selection: pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0),
+        has_selection: false,
+        key: ChromeKey {
+            tool: .None, color_index: 0, hover_ann: .None, hover_act: .None, hover_swatch: .None,
+            palette_open: false, can_undo: false, hint_visible: false,
+        },
+        hint_text: "",
+        revision: 0,
+        draft_id: 0,
+        draft_points: 0,
+        chrome_rects: Vec.new<pluck.geometry.PixelRect>(),
+        draft_rects: Vec.new<pluck.geometry.PixelRect>(),
+        text_rects: Vec.new<pluck.geometry.PixelRect>(),
+        committed: Vec.new<pluck.geometry.PixelRect>(),
+    }
+}
+
 pub struct CaptureSession {
     pub active: bool,
     pub full_mode: bool,
@@ -44,9 +94,9 @@ pub struct CaptureSession {
     pub pixel_h: u32,
     pub screenshot: Vec<u8>,
     pub dimmed_screen: Vec<u8>,
-    pub backdrop: Vec<u8>,
-    pub backdrop_valid: bool,
-    pub backdrop_selection: pluck.geometry.Rect,
+    pub painted: Painted,
+    /// Pixel rects of `frame` changed by the last `draw_overlay`.
+    pub damage: Vec<pluck.geometry.PixelRect>,
     pub frame: pluck.render.Frame,
     pub selection: pluck.geometry.Rect,
     pub has_selection: bool,
@@ -57,6 +107,8 @@ pub struct CaptureSession {
     pub font_size: f64,
     pub history: pluck.history.History,
     pub draft: Vec<pluck.annotation.Annotation>,
+    /// Identifies the current draft; a new stroke gets a new id.
+    pub draft_id: u64,
     pub interaction: Interaction,
     pub text_active: bool,
     pub text_pos: pluck.geometry.Point,
@@ -94,9 +146,8 @@ pub fn CaptureSession.empty() -> CaptureSession {
         pixel_h: 0,
         screenshot: Vec.new<u8>(),
         dimmed_screen: Vec.new<u8>(),
-        backdrop: Vec.new<u8>(),
-        backdrop_valid: false,
-        backdrop_selection: pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0),
+        painted: Painted.nothing(),
+        damage: Vec.new<pluck.geometry.PixelRect>(),
         frame: pluck.render.Frame.new(0, 0),
         selection: pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0),
         has_selection: false,
@@ -107,6 +158,7 @@ pub fn CaptureSession.empty() -> CaptureSession {
         font_size: pluck.annotation.DEFAULT_FONT_SIZE,
         history: pluck.history.History.new(),
         draft: Vec.new<pluck.annotation.Annotation>(),
+        draft_id: 0,
         interaction: .None,
         text_active: false,
         text_pos: pluck.geometry.Point.new(0.0, 0.0),
@@ -267,6 +319,7 @@ fn start_drawing(mut s: CaptureSession, p: pluck.geometry.Point) {
     }
     s.draft.clear()
     s.draft.push(move ann)
+    s.draft_id += 1
     s.interaction = .Drawing { start: p }
 }
 
@@ -638,9 +691,8 @@ pub fn CaptureSession.clear(mut s: CaptureSession) {
     s.pixel_h = 0
     s.screenshot.clear()
     s.dimmed_screen.clear()
-    s.backdrop.clear()
-    s.backdrop_valid = false
-    s.backdrop_selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+    s.painted = Painted.nothing()
+    s.damage.clear()
     s.frame = pluck.render.Frame.new(0, 0)
     s.selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
     s.has_selection = false
