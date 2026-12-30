@@ -278,8 +278,9 @@ pub fn CaptureSession.on_mouse_down(mut s: CaptureSession, p: pluck.geometry.Poi
     let bounds = s.bounds()
 
     if s.text_active {
+        // Commit the in-progress text, then let this same click act on whatever it hit
+        // (toolbar button, palette, selection, handle) so switching tools needs one click.
         commit_text(mut s)
-        return .None
     }
 
     if s.palette_open {

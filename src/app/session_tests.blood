@@ -1,0 +1,49 @@
+namespace pluck.session.tests
+
+fn selection_session() -> pluck.session.CaptureSession {
+    let s = pluck.session.CaptureSession.empty()
+    s.active = true
+    s.display_w = 1000.0
+    s.display_h = 800.0
+    s.selection = pluck.geometry.Rect.new(200.0, 150.0, 400.0, 300.0)
+    s.has_selection = true
+    s
+}
+
+test "clicking another tool while editing text commits and switches in one click" {
+    let s = selection_session()
+    s.tool = .Text
+    s.on_mouse_down(pluck.geometry.Point.new(300.0, 300.0), 0, 0)
+    assert s.text_active
+    s.text_buf = "Hi"
+
+    let pen = pluck.layout.annotation_button_rect(
+        s.selection,
+        s.bounds(),
+        pluck.layout.TOOL_PEN.to_u64(),
+    ).center()
+    s.on_mouse_down(pen, 0, 0)
+
+    assert !s.text_active
+    assert s.tool == .Pen
+    assert s.history.len() == 1
+}
+
+test "clicking the color button while editing text opens the palette in one click" {
+    let s = selection_session()
+    s.tool = .Text
+    s.on_mouse_down(pluck.geometry.Point.new(300.0, 300.0), 0, 0)
+    assert s.text_active
+    s.text_buf = "Hi"
+
+    let color = pluck.layout.annotation_button_rect(
+        s.selection,
+        s.bounds(),
+        pluck.layout.TOOL_COLOR.to_u64(),
+    ).center()
+    s.on_mouse_down(color, 0, 0)
+
+    assert s.palette_open
+    assert !s.text_active
+    assert s.history.len() == 1
+}
