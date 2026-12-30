@@ -783,10 +783,12 @@ int pluck_capture_active(uint8_t *buf, size_t buf_len) {
         if (screen == nil) return -2;
         CGDirectDisplayID displayID = pluck_screen_display_id(screen);
         double scale = screen.backingScaleFactor;
-        int32_t want_w = (int32_t)lround((double)screen.frame.size.width * scale);
-        int32_t want_h = (int32_t)lround((double)screen.frame.size.height * scale);
-        if (want_w <= 0 || want_h <= 0) return -2;
-        if (buf_len < (size_t)want_w * (size_t)want_h * 4u) return -3;
+        // Pixels, matching pluck_active_display_info, which the caller sized `buf` from.
+        // SCDisplay's own width and height are in points: half this on a Retina display.
+        int32_t w = (int32_t)lround((double)screen.frame.size.width * scale);
+        int32_t h = (int32_t)lround((double)screen.frame.size.height * scale);
+        if (w <= 0 || h <= 0) return -2;
+        if (buf_len < (size_t)w * (size_t)h * 4u) return -3;
 
         NSObject *lock = pluck_content_lock();
         SCShareableContent *content = nil;
@@ -827,11 +829,6 @@ int pluck_capture_active(uint8_t *buf, size_t buf_len) {
         }
         if (target == nil) return -6;
         double c1 = pluck_mono_ms();
-
-        int32_t w = (int32_t)target.width;
-        int32_t h = (int32_t)target.height;
-        if (w <= 0 || h <= 0) return -2;
-        if (buf_len < (size_t)w * (size_t)h * 4u) return -3;
 
         SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
         SCStreamConfiguration *config = [[SCStreamConfiguration alloc] init];
