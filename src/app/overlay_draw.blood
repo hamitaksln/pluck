@@ -1,0 +1,557 @@
+/// Software-rendered capture overlay chrome: dim cutout, selection border and
+/// handles, dimension badge, floating toolbars, icons, tooltips, palette, hint pill.
+namespace pluck.overlay_draw
+
+fn white() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 255, g: 255, b: 255, a: 255 } }
+fn text_color() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 28, g: 28, b: 30, a: 255 } }
+fn secondary_text() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 99, g: 99, b: 108, a: 255 } }
+fn disabled_color() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 174, g: 174, b: 182, a: 255 } }
+fn accent() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 0, g: 122, b: 255, a: 255 } }
+fn hover_tint() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: 18 } }
+fn border_color() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: 36 } }
+fn badge_bg() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 24, g: 24, b: 27, a: 238 } }
+fn tooltip_bg() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 24, g: 24, b: 27, a: 242 } }
+fn dash_dark() -> pluck.annotation.Rgba { pluck.annotation.Rgba { r: 28, g: 28, b: 30, a: 255 } }
+
+fn copy_region(mut dst: [u8], src: [u8], pw: u32, ph: u32, sel: pluck.geometry.PixelRect) {
+    let fw = pw.to_i64()
+    let fh = ph.to_i64()
+    let x0 = std.num.clamp(sel.x, 0i64, fw)
+    let y0 = std.num.clamp(sel.y, 0i64, fh)
+    let x1 = std.num.clamp(sel.x + sel.w, 0i64, fw)
+    let y1 = std.num.clamp(sel.y + sel.h, 0i64, fh)
+    if x0 >= x1 || y0 >= y1 { return }
+    let row_bytes = (x1 - x0).to_u64() * 4u64
+    let w = pw.to_u64()
+    let y = y0
+    while y < y1 {
+        let off = (y.to_u64() * w + x0.to_u64()) * 4u64
+        let _ = std.slice.copy_bytes(mut dst[off..off + row_bytes], src[off..off + row_bytes])
+        y += 1
+    }
+}
+
+fn approx_rect_equal(a: pluck.geometry.Rect, b: pluck.geometry.Rect) -> bool {
+    std.f64.abs(a.x - b.x) < 0.001 && std.f64.abs(a.y - b.y) < 0.001
+        && std.f64.abs(a.w - b.w) < 0.001 && std.f64.abs(a.h - b.h) < 0.001
+}
+
+fn round_half_up(x: f64) -> i64 {
+    std.f64.floor(x + 0.5).to_i64()
+}
+
+fn px_rect(r: pluck.geometry.Rect, scale: f64) -> pluck.geometry.Rect {
+    pluck.geometry.Rect.new(r.x * scale, r.y * scale, r.w * scale, r.h * scale)
+}
+
+fn draw_card(mut f: pluck.render.Frame, r_logical: pluck.geometry.Rect, scale: f64, radius_pt: f64) {
+    let rp = px_rect(r_logical, scale)
+    f.fill_shadow(rp, radius_pt * scale, 6.0 * scale, 3.0 * scale, 34u8)
+    f.fill_rounded(rp, radius_pt * scale, border_color())
+    let inner = pluck.geometry.Rect.new(rp.x + scale, rp.y + scale, rp.w - 2.0 * scale, rp.h - 2.0 * scale)
+    let inner_radius = std.f64.max(radius_pt * scale - scale, 0.0)
+    f.fill_rounded(inner, inner_radius, white())
+}
+
+fn draw_label_centered(
+    mut f: pluck.render.Frame,
+    font: pluck.font.Font,
+    r_logical: pluck.geometry.Rect,
+    text: str,
+    font_pt: f64,
+    scale: f64,
+    color: pluck.annotation.Rgba,
+) {
+    let font_px = font_pt * scale
+    let tw_px = font.measure_px(text, font_px)
+    let lh_px = font.line_height_px(font_px)
+    let x = r_logical.x * scale + (r_logical.w * scale - tw_px) * 0.5
+    let y = r_logical.y * scale + (r_logical.h * scale - lh_px) * 0.5
+    f.draw_text(font, x, y, text, font_px, color)
+}
+
+// ---------------------------------------------------------------------------
+// Selection chrome
+// ---------------------------------------------------------------------------
+
+fn draw_dashed_h(mut f: pluck.render.Frame, x0: i64, x1: i64, y: i64, thickness: i64, dash: i64) {
+    let x = x0
+    let light = true
+    while x < x1 {
+        let end = std.num.min(x + dash, x1)
+        if light {
+            f.fill_rect_px(x, y, end - x, thickness, white())
+        } else {
+            f.fill_rect_px(x, y, end - x, thickness, dash_dark())
+        }
+        x = end
+        light = !light
+    }
+}
+
+fn draw_dashed_v(mut f: pluck.render.Frame, y0: i64, y1: i64, x: i64, thickness: i64, dash: i64) {
+    let y = y0
+    let light = true
+    while y < y1 {
+        let end = std.num.min(y + dash, y1)
+        if light {
+            f.fill_rect_px(x, y, thickness, end - y, white())
+        } else {
+            f.fill_rect_px(x, y, thickness, end - y, dash_dark())
+        }
+        y = end
+        light = !light
+    }
+}
+
+fn draw_selection_border(mut f: pluck.render.Frame, selection: pluck.geometry.Rect, scale: f64) {
+    let px = pluck.geometry.to_pixels(selection, scale)
+    let x0 = px.x
+    let y0 = px.y
+    let x1 = px.x + px.w
+    let y1 = px.y + px.h
+    let t = std.num.max(round_half_up(scale), 1i64)
+    let dash = std.num.max(round_half_up(4.0 * scale), 2i64)
+    draw_dashed_h(mut f, x0, x1, y0, t, dash)
+    draw_dashed_h(mut f, x0, x1, y1 - t, t, dash)
+    draw_dashed_v(mut f, y0, y1, x0, t, dash)
+    draw_dashed_v(mut f, y0, y1, x1 - t, t, dash)
+}
+
+fn draw_handles(mut f: pluck.render.Frame, positions: [pluck.geometry.Point; 8], scale: f64) {
+    let outer = std.num.max(round_half_up(10.0 * scale), 6i64)
+    let border = std.num.max(round_half_up(1.5 * scale), 1i64)
+    let inner = outer - border * 2
+    let i = 0u64
+    while i < 8 {
+        let p = positions[i]
+        let cx = round_half_up(p.x * scale)
+        let cy = round_half_up(p.y * scale)
+        let x = cx - outer / 2
+        let y = cy - outer / 2
+        f.fill_rect_px(x - 1, y - 1, outer + 2, outer + 2, pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: 50 })
+        f.fill_rect_px(x, y, outer, outer, dash_dark())
+        f.fill_rect_px(x + border, y + border, inner, inner, white())
+        i += 1
+    }
+}
+
+fn draw_badge(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
+    let w = std.f64.round(s.selection.w).to_i64()
+    let h = std.f64.round(s.selection.h).to_i64()
+    let text = "${w} × ${h}"
+    let font_pt = 11.0
+    let font_px = font_pt * s.scale
+    let tw_logic = font.measure_px(text, font_px) / s.scale
+    let lh_logic = font.line_height_px(font_px) / s.scale
+    let r = pluck.layout.badge_rect(s.selection, s.bounds(), tw_logic, lh_logic)
+    let rp = px_rect(r, s.scale)
+    f.fill_rounded(rp, 6.0 * s.scale, badge_bg())
+    let lh_px = font.line_height_px(font_px)
+    let tx = rp.x + pluck.layout.BADGE_PAD_X * s.scale
+    let ty = rp.y + (rp.h - lh_px) * 0.5
+    f.draw_text(font, tx, ty, text, font_px, white())
+}
+
+fn draw_hint_pill(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession, now_ms: i64) {
+    if !s.hint_active || now_ms >= s.hint_until_ms { return }
+    if !s.has_selection { return }
+    let font_pt = 12.0
+    let font_px = font_pt * s.scale
+    let tw_logic = font.measure_px(s.hint_text, font_px) / s.scale
+    let lh_logic = font.line_height_px(font_px) / s.scale
+    let r = pluck.layout.hint_pill_rect(s.selection, s.bounds(), tw_logic, lh_logic)
+    let rp = px_rect(r, s.scale)
+    f.fill_rounded(rp, 6.0 * s.scale, badge_bg())
+    draw_label_centered(mut f, font, r, s.hint_text, font_pt, s.scale, white())
+}
+
+fn draw_select_hint(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
+    if s.full_mode || s.has_selection || s.selection.w > 0.5 || s.selection.h > 0.5 { return }
+    let text = "Select area"
+    let font_pt = 13.0
+    let font_px = font_pt * s.scale
+    let tw_logic = font.measure_px(text, font_px) / s.scale
+    let lh_logic = font.line_height_px(font_px) / s.scale
+    let w = tw_logic + 32.0
+    let h = std.f64.max(lh_logic, 18.0) + 12.0
+    let x = (s.display_w - w) * 0.5
+    let r = pluck.geometry.Rect.new(x, 54.0, w, h)
+    f.fill_rounded(px_rect(r, s.scale), 10.0 * s.scale, badge_bg())
+    draw_label_centered(mut f, font, r, text, font_pt, s.scale, white())
+}
+
+// ---------------------------------------------------------------------------
+// Icons (drawn in a 32x32 local grid scaled to the button)
+// ---------------------------------------------------------------------------
+
+const ICON_W: f64 = 2.4;
+
+fn lp(bx: f64, by: f64, k: f64, u: f64, v: f64) -> pluck.geometry.Point {
+    pluck.geometry.Point.new(bx + u * k, by + v * k)
+}
+
+fn draw_pen_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 9.0, 23.0), lp(bx, by, k, 21.0, 11.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 21.0, 11.0), lp(bx, by, k, 24.0, 8.0), 3.4 * k, c)
+    f.draw_segment(lp(bx, by, k, 7.5, 24.5), lp(bx, by, k, 10.0, 22.0), 3.2 * k, c)
+    f.draw_segment(lp(bx, by, k, 18.5, 8.5), lp(bx, by, k, 23.5, 13.5), 1.6 * k, c)
+}
+
+fn draw_line_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 8.0, 24.0), lp(bx, by, k, 24.0, 8.0), ICON_W * k, c)
+}
+
+fn draw_arrow_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 8.0, 24.0), lp(bx, by, k, 23.0, 9.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 23.0, 9.0), lp(bx, by, k, 14.0, 9.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 23.0, 9.0), lp(bx, by, k, 23.0, 18.0), ICON_W * k, c)
+}
+
+fn draw_rect_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    let a = lp(bx, by, k, 8.0, 9.0)
+    let b = lp(bx, by, k, 24.0, 9.0)
+    let d = lp(bx, by, k, 24.0, 23.0)
+    let e = lp(bx, by, k, 8.0, 23.0)
+    f.draw_segment(a, b, ICON_W * k, c)
+    f.draw_segment(b, d, ICON_W * k, c)
+    f.draw_segment(d, e, ICON_W * k, c)
+    f.draw_segment(e, a, ICON_W * k, c)
+}
+
+fn draw_highlighter_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 10.0, 21.0), lp(bx, by, k, 21.0, 10.0), 6.0 * k, c)
+    f.draw_segment(lp(bx, by, k, 7.5, 24.5), lp(bx, by, k, 10.0, 21.0), 2.6 * k, c)
+}
+
+fn draw_text_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 8.0, 9.0), lp(bx, by, k, 24.0, 9.0), 2.6 * k, c)
+    f.draw_segment(lp(bx, by, k, 16.0, 9.0), lp(bx, by, k, 16.0, 24.0), 2.6 * k, c)
+}
+
+fn draw_color_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, swatch: pluck.annotation.Rgba) {
+    let cx = bx + 16.0 * k
+    let cy = by + 16.0 * k
+    let r_out = 9.0 * k
+    let outer = pluck.geometry.Rect.new(cx - r_out, cy - r_out, r_out * 2.0, r_out * 2.0)
+    f.fill_rounded(outer, r_out, pluck.annotation.Rgba { r: 60, g: 60, b: 67, a: 255 })
+    let r_in = 7.0 * k
+    let inner = pluck.geometry.Rect.new(cx - r_in, cy - r_in, r_in * 2.0, r_in * 2.0)
+    f.fill_rounded(inner, r_in, swatch)
+}
+
+fn draw_undo_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    let cx = bx + 17.0 * k
+    let cy = by + 18.0 * k
+    let r = 6.5 * k
+    let steps = 12u64
+    let i = 0u64
+    while i < steps {
+        let a0 = -std.f64.PI * i.to_f64() / steps.to_f64()
+        let a1 = -std.f64.PI * (i + 1).to_f64() / steps.to_f64()
+        let p0 = pluck.geometry.Point.new(cx + std.f64.cos(a0) * r, cy + std.f64.sin(a0) * r)
+        let p1 = pluck.geometry.Point.new(cx + std.f64.cos(a1) * r, cy + std.f64.sin(a1) * r)
+        f.draw_segment(p0, p1, 2.2 * k, c)
+        i += 1
+    }
+    // Arrowhead at the left end pointing down-left.
+    let tip = pluck.geometry.Point.new(cx - r, cy)
+    f.draw_segment(tip, pluck.geometry.Point.new(tip.x + 4.5 * k, tip.y - 4.0 * k), 2.2 * k, c)
+    f.draw_segment(tip, pluck.geometry.Point.new(tip.x + 2.0 * k, tip.y + 5.2 * k), 2.2 * k, c)
+}
+
+fn draw_copy_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    let w = 2.0 * k
+    f.draw_segment(lp(bx, by, k, 9.0, 8.0), lp(bx, by, k, 20.0, 8.0), w, c)
+    f.draw_segment(lp(bx, by, k, 9.0, 8.0), lp(bx, by, k, 9.0, 20.0), w, c)
+    f.draw_segment(lp(bx, by, k, 20.0, 8.0), lp(bx, by, k, 20.0, 12.0), w, c)
+    f.draw_segment(lp(bx, by, k, 9.0, 20.0), lp(bx, by, k, 13.0, 20.0), w, c)
+    f.draw_segment(lp(bx, by, k, 14.0, 12.0), lp(bx, by, k, 23.0, 12.0), w, c)
+    f.draw_segment(lp(bx, by, k, 14.0, 12.0), lp(bx, by, k, 14.0, 24.0), w, c)
+    f.draw_segment(lp(bx, by, k, 23.0, 12.0), lp(bx, by, k, 23.0, 24.0), w, c)
+    f.draw_segment(lp(bx, by, k, 14.0, 24.0), lp(bx, by, k, 23.0, 24.0), w, c)
+}
+
+fn draw_save_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 16.0, 8.0), lp(bx, by, k, 16.0, 19.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 16.0, 20.0), lp(bx, by, k, 11.0, 15.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 16.0, 20.0), lp(bx, by, k, 21.0, 15.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 9.0, 20.0), lp(bx, by, k, 9.0, 24.0), 2.1 * k, c)
+    f.draw_segment(lp(bx, by, k, 9.0, 24.0), lp(bx, by, k, 23.0, 24.0), 2.1 * k, c)
+    f.draw_segment(lp(bx, by, k, 23.0, 24.0), lp(bx, by, k, 23.0, 20.0), 2.1 * k, c)
+}
+
+fn draw_close_icon(mut f: pluck.render.Frame, bx: f64, by: f64, k: f64, c: pluck.annotation.Rgba) {
+    f.draw_segment(lp(bx, by, k, 10.0, 10.0), lp(bx, by, k, 22.0, 22.0), ICON_W * k, c)
+    f.draw_segment(lp(bx, by, k, 22.0, 10.0), lp(bx, by, k, 10.0, 22.0), ICON_W * k, c)
+}
+
+// ---------------------------------------------------------------------------
+// Toolbars, palette, tooltip
+// ---------------------------------------------------------------------------
+
+fn annotation_tooltip(index: u8) -> str {
+    match index {
+        0 => "Pen (P)",
+        1 => "Line (L)",
+        2 => "Arrow (A)",
+        3 => "Rectangle (R)",
+        4 => "Highlighter (H)",
+        5 => "Text (T)",
+        6 => "Color",
+        7 => "Undo (Cmd+Z)",
+        _ => "",
+    }
+}
+
+fn action_tooltip(index: u8) -> str {
+    match index {
+        0 => "Copy (Cmd+C)",
+        1 => "Save (Cmd+S)",
+        2 => "Close (Esc)",
+        _ => "",
+    }
+}
+
+fn draw_annotation_toolbar(mut f: pluck.render.Frame, s: pluck.session.CaptureSession) {
+    let bounds = s.bounds()
+    let bar = pluck.layout.annotation_toolbar_rect(s.selection, bounds)
+    draw_card(mut f, bar, s.scale, 12.0)
+    let active = pluck.layout.tool_button_index(s.tool)
+    let swatch = s.current_color()
+    let i = 0u64
+    while i < pluck.layout.ANNOTATION_BUTTON_COUNT {
+        let br = pluck.layout.toolbar_button_rect(bar, i, true)
+        let bp = px_rect(br, s.scale)
+        let hovered = s.hover_ann is .Some(h) && h.to_u64() == i
+        let is_active = if i <= 5 {
+            match active {
+                .Some(a) => a.to_u64() == i,
+                .None => false,
+            }
+        } else if i == 6 {
+            s.palette_open
+        } else {
+            false
+        }
+        if is_active {
+            f.fill_rounded(bp, 7.0 * s.scale, accent())
+        } else if hovered {
+            f.fill_rounded(bp, 7.0 * s.scale, hover_tint())
+        }
+        let undo_disabled = i == 7 && !s.history.can_undo()
+        let col = if is_active { white() } else if undo_disabled { disabled_color() } else { text_color() }
+        let bx = bp.x
+        let by = bp.y
+        let k = bp.w / 32.0
+        match i {
+            0 => draw_pen_icon(mut f, bx, by, k, col),
+            1 => draw_line_icon(mut f, bx, by, k, col),
+            2 => draw_arrow_icon(mut f, bx, by, k, col),
+            3 => draw_rect_icon(mut f, bx, by, k, col),
+            4 => draw_highlighter_icon(mut f, bx, by, k, col),
+            5 => draw_text_icon(mut f, bx, by, k, col),
+            6 => draw_color_icon(mut f, bx, by, k, swatch),
+            _ => draw_undo_icon(mut f, bx, by, k, col),
+        }
+        i += 1
+    }
+}
+
+fn draw_action_toolbar(mut f: pluck.render.Frame, s: pluck.session.CaptureSession) {
+    let bounds = s.bounds()
+    let bar = pluck.layout.action_toolbar_rect(s.selection, bounds)
+    draw_card(mut f, bar, s.scale, 12.0)
+    let i = 0u64
+    while i < pluck.layout.ACTION_BUTTON_COUNT {
+        let br = pluck.layout.toolbar_button_rect(bar, i, false)
+        let bp = px_rect(br, s.scale)
+        let hovered = s.hover_act is .Some(h) && h.to_u64() == i
+        if hovered {
+            f.fill_rounded(bp, 7.0 * s.scale, hover_tint())
+        }
+        let col = if i == 2 && hovered { pluck.annotation.Rgba { r: 255, g: 59, b: 48, a: 255 } } else { text_color() }
+        let bx = bp.x
+        let by = bp.y
+        let k = bp.w / 32.0
+        match i {
+            0 => draw_copy_icon(mut f, bx, by, k, col),
+            1 => draw_save_icon(mut f, bx, by, k, col),
+            _ => draw_close_icon(mut f, bx, by, k, col),
+        }
+        i += 1
+    }
+}
+
+fn draw_palette(mut f: pluck.render.Frame, s: pluck.session.CaptureSession) {
+    let bounds = s.bounds()
+    let pal = pluck.layout.palette_rect(s.selection, bounds)
+    draw_card(mut f, pal, s.scale, 12.0)
+    let i = 0u64
+    while i < pluck.annotation.PALETTE_COUNT {
+        let sr = pluck.layout.swatch_rect(pal, i)
+        let sp = px_rect(sr, s.scale)
+        let selected = i == s.color_index
+        let hovered = s.hover_swatch is .Some(h) && h == i
+        if selected {
+            let ring = pluck.geometry.Rect.new(sp.x - 2.5 * s.scale, sp.y - 2.5 * s.scale, sp.w + 5.0 * s.scale, sp.h + 5.0 * s.scale)
+            f.fill_rounded(ring, 7.0 * s.scale, accent())
+        } else if hovered {
+            let ring = pluck.geometry.Rect.new(sp.x - 1.5 * s.scale, sp.y - 1.5 * s.scale, sp.w + 3.0 * s.scale, sp.h + 3.0 * s.scale)
+            f.fill_rounded(ring, 6.5 * s.scale, pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: 40 })
+        }
+        // Thin neutral outline so white swatches stay visible on the white card.
+        f.fill_rounded(sp, 6.0 * s.scale, pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: 44 })
+        let inner = pluck.geometry.Rect.new(sp.x + s.scale, sp.y + s.scale, sp.w - 2.0 * s.scale, sp.h - 2.0 * s.scale)
+        f.fill_rounded(inner, 5.0 * s.scale, pluck.annotation.palette_color(i))
+        i += 1
+    }
+}
+
+fn draw_tooltip(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
+    let annotation_tip = s.hover_ann is .Some(_)
+    let action_tip = s.hover_act is .Some(_)
+    if !annotation_tip && !action_tip { return }
+
+    let label = if annotation_tip {
+        match s.hover_ann {
+            .Some(i) => annotation_tooltip(i),
+            .None => "",
+        }
+    } else {
+        match s.hover_act {
+            .Some(i) => action_tooltip(i),
+            .None => "",
+        }
+    }
+    if label.len() == 0 { return }
+
+    let font_pt = 11.0
+    let font_px = font_pt * s.scale
+    let tw_logic = font.measure_px(label, font_px) / s.scale
+    let lh_logic = font.line_height_px(font_px) / s.scale
+    let index = if annotation_tip {
+        match s.hover_ann { .Some(i) => i.to_u64(), .None => 0u64 }
+    } else {
+        match s.hover_act { .Some(i) => i.to_u64(), .None => 0u64 }
+    }
+    let r = pluck.layout.tooltip_rect(s.selection, s.bounds(), annotation_tip, index, tw_logic, lh_logic)
+    let rp = px_rect(r, s.scale)
+    f.fill_rounded(rp, 6.0 * s.scale, tooltip_bg())
+    draw_label_centered(mut f, font, r, label, font_pt, s.scale, white())
+}
+
+// ---------------------------------------------------------------------------
+// Main overlay draw
+// ---------------------------------------------------------------------------
+
+fn draw_text_editor(mut f: pluck.render.Frame, font: pluck.font.Font, s: pluck.session.CaptureSession) {
+    if !s.text_active { return }
+    let color = s.current_color()
+    let t = pluck.render.Transform.new(s.scale, 0.0, 0.0)
+    if s.text_buf.len() > 0 {
+        let tmp = pluck.annotation.Annotation.label(color, s.font_size, s.text_pos, move s.text_buf.clone())
+        f.draw_annotation(font, tmp, t)
+    }
+    let font_px = s.font_size * s.scale
+    let w_px = font.measure_px(s.text_buf, font_px)
+    let lh_px = font.line_height_px(font_px)
+    let cx = std.f64.round(s.text_pos.x * s.scale + w_px).to_i64()
+    let cy = std.f64.round(s.text_pos.y * s.scale).to_i64()
+    let caret_w = std.num.max(round_half_up(s.scale), 1i64)
+    let caret_h = std.num.max(std.f64.round(lh_px).to_i64(), 1i64)
+    f.fill_rect_px(cx, cy, caret_w, caret_h, color)
+}
+
+pub fn draw_overlay(mut s: pluck.session.CaptureSession, font: pluck.font.Font, now_ms: i64) {
+    if !s.active || s.pixel_w == 0 || s.pixel_h == 0 { return }
+
+    // Move the frame out so helpers can borrow the session and mutate pixels without aliasing.
+    let f = std.mem.take(mut s.frame)
+
+    // 1-2. Frozen screenshot base with the 45% dim.
+    // A pre-dimmed full screen is cached once; small selections copy the cutout from the
+    // original (proportional to selection area), large selections dim the smaller outside.
+    if s.full_mode {
+        f.copy_from(s.screenshot.view_of())
+    } else {
+        let sel_valid = s.selection.w > 0.5 && s.selection.h > 0.5
+        let same_sel = approx_rect_equal(s.backdrop_selection, s.selection)
+        let need_rebuild = !s.backdrop_valid || !same_sel || s.backdrop.len() != s.screenshot.len()
+        if need_rebuild {
+            let n = s.screenshot.len()
+            if s.backdrop.len() != n {
+                s.backdrop = Vec.filled<u8>(n, 0u8)
+            }
+            if s.dimmed_screen.len() != n {
+                s.dimmed_screen = Vec.filled<u8>(n, 0u8)
+                let _ = std.slice.copy_bytes(mut s.dimmed_screen.slice_mut(0, n), s.screenshot.view_of())
+                let empty = pluck.geometry.PixelRect { x: 0, y: 0, w: 0, h: 0 }
+                pluck.render.dim_outside_45_pixels(mut s.dimmed_screen.slice_mut(0, n), s.pixel_w, s.pixel_h, empty)
+            }
+            if !sel_valid {
+                let _ = std.slice.copy_bytes(mut s.backdrop.slice_mut(0, n), s.dimmed_screen.view_of())
+            } else {
+                let sel_px = pluck.geometry.to_pixels(s.selection, s.scale)
+                let fw = s.pixel_w.to_i64()
+                let fh = s.pixel_h.to_i64()
+                let sx0 = std.num.clamp(sel_px.x, 0i64, fw)
+                let sy0 = std.num.clamp(sel_px.y, 0i64, fh)
+                let sx1 = std.num.clamp(sel_px.x + sel_px.w, 0i64, fw)
+                let sy1 = std.num.clamp(sel_px.y + sel_px.h, 0i64, fh)
+                let sel_area = std.num.max(sx1 - sx0, 0i64) * std.num.max(sy1 - sy0, 0i64)
+                let total_area = fw * fh
+                if sel_area * 2i64 <= total_area {
+                    let _ = std.slice.copy_bytes(mut s.backdrop.slice_mut(0, n), s.dimmed_screen.view_of())
+                    copy_region(mut s.backdrop.slice_mut(0, n), s.screenshot.view_of(), s.pixel_w, s.pixel_h, sel_px)
+                } else {
+                    let _ = std.slice.copy_bytes(mut s.backdrop.slice_mut(0, n), s.screenshot.view_of())
+                    pluck.render.dim_outside_45_pixels(mut s.backdrop.slice_mut(0, n), s.pixel_w, s.pixel_h, sel_px)
+                }
+            }
+            s.backdrop_valid = true
+            s.backdrop_selection = s.selection
+        }
+        f.copy_from(s.backdrop.view_of())
+    }
+
+    // 3. Annotations in display coordinates.
+    let t = pluck.render.Transform.new(s.scale, 0.0, 0.0)
+    for a in s.history.undo_stack.view_of() {
+        f.draw_annotation(font, a, t)
+    }
+    for a in s.draft.view_of() {
+        f.draw_annotation(font, a, t)
+    }
+    draw_text_editor(mut f, font, s)
+
+    // 4. Selection chrome.
+    let full_display_selection = s.is_full_selection()
+    let has_box = s.selection.w > 0.5 && s.selection.h > 0.5 && !full_display_selection
+    if has_box {
+        draw_selection_border(mut f, s.selection, s.scale)
+        if s.has_selection {
+            draw_handles(mut f, s.handle_positions(), s.scale)
+        }
+        draw_badge(mut f, font, s)
+    } else if full_display_selection && s.has_selection {
+        // Full Area / Cmd+A: show the eight handles nudged inside the screen edges.
+        draw_handles(mut f, s.handle_positions(), s.scale)
+    }
+
+    // 5. Initial hint before the first drag.
+    draw_select_hint(mut f, font, s)
+
+    // 6. Floating toolbars.
+    if s.has_selection {
+        draw_annotation_toolbar(mut f, s)
+        draw_action_toolbar(mut f, s)
+        if s.palette_open {
+            draw_palette(mut f, s)
+        }
+        draw_hint_pill(mut f, font, s, now_ms)
+        draw_tooltip(mut f, font, s)
+    }
+
+    s.frame = f
+}

@@ -1,0 +1,83 @@
+namespace pluck.annotation.tests
+
+fn near(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.01
+}
+
+test "palette has nine distinct opaque colors" {
+    assert pluck.annotation.PALETTE_COUNT == 9
+    let seen = std.Set.new<u32>()
+    for i in 0..9u64 {
+        let c = pluck.annotation.palette_color(i)
+        assert c.a == 255
+        let packed = (c.r.to_u32() << 16) | (c.g.to_u32() << 8) | c.b.to_u32()
+        assert seen.insert(packed)
+        assert pluck.annotation.palette_name(i).len() > 0
+    }
+    assert seen.len() == 9
+    let red = pluck.annotation.palette_color(0)
+    assert red.r == 255 && red.g == 59 && red.b == 48
+}
+
+test "tool names and key shortcuts" {
+    assert pluck.annotation.tool_name(.Arrow) == "Arrow"
+    assert pluck.annotation.tool_shortcut_label(.Pen) == "P"
+    assert pluck.annotation.tool_from_key_code(0) is .Some(.Arrow)
+    assert pluck.annotation.tool_from_key_code(35) is .Some(.Pen)
+    assert pluck.annotation.tool_from_key_code(120) is .None
+    assert pluck.annotation.default_width_for(.Highlighter) == 16.0
+    assert pluck.annotation.default_width_for(.Text) == 18.0
+    assert pluck.annotation.default_width_for(.Pen) == 3.0
+}
+
+test "shape annotations replace the endpoint; freehand appends" {
+    let color = pluck.annotation.palette_color(4)
+    let a = pluck.geometry.Point.new(10.0, 10.0)
+    let b = pluck.geometry.Point.new(50.0, 40.0)
+    let c = pluck.geometry.Point.new(90.0, 80.0)
+
+    let arrow = pluck.annotation.Annotation.shape(.Arrow, color, 3.0, a)
+    arrow.update_end(b)
+    assert arrow.points.len() == 2
+    arrow.update_end(c)
+    assert arrow.points.len() == 2
+    assert near(arrow.end_point().x, 90.0) && near(arrow.end_point().y, 80.0)
+
+    let pen = pluck.annotation.Annotation.freehand(.Pen, color, 3.0, a)
+    pen.update_end(b)
+    pen.update_end(c)
+    assert pen.points.len() == 3
+    assert near(pen.end_point().x, 90.0)
+}
+
+test "shift snaps lines to 15 degree rays" {
+    let start = pluck.geometry.Point.new(100.0, 100.0)
+    // 44 degrees snaps to 45.
+    let near45 = pluck.geometry.Point.new(100.0 + 100.0 * std.f64.cos(0.77), 100.0 + 100.0 * std.f64.sin(0.77))
+    let snapped = pluck.annotation.snap_angle(start, near45)
+    assert near(snapped.x - start.x, snapped.y - start.y)
+    // 5 degrees snaps to 0.
+    let flat = pluck.geometry.Point.new(200.0, 108.0)
+    let s0 = pluck.annotation.snap_angle(start, flat)
+    assert near(s0.y, 100.0)
+    // Length is preserved.
+    let len_before = std.f64.hypot(flat.x - start.x, flat.y - start.y)
+    let len_after = std.f64.hypot(s0.x - start.x, s0.y - start.y)
+    assert near(len_before, len_after)
+}
+
+test "shift snaps rectangles to squares" {
+    let start = pluck.geometry.Point.new(100.0, 100.0)
+    let end = pluck.geometry.Point.new(160.0, 140.0)
+    let sq = pluck.annotation.snap_square(start, end)
+    assert near(sq.x, 160.0) && near(sq.y, 160.0)
+    let neg = pluck.annotation.snap_square(start, pluck.geometry.Point.new(70.0, 130.0))
+    assert near(neg.x, 70.0) && near(neg.y, 130.0)
+    // Constrain respects tool: Pen does not snap.
+    let p = pluck.annotation.constrain_endpoint(.Pen, start, end, true)
+    assert near(p.x, 160.0) && near(p.y, 140.0)
+    let line = pluck.annotation.constrain_endpoint(.Line, start, pluck.geometry.Point.new(200.0, 108.0), true)
+    assert near(line.y, 100.0)
+    let no_shift = pluck.annotation.constrain_endpoint(.Rect, start, end, false)
+    assert near(no_shift.y, 140.0)
+}

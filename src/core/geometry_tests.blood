@@ -1,0 +1,148 @@
+namespace pluck.geometry.tests
+
+fn eps_eq(a: f64, b: f64) -> bool {
+    std.f64.abs(a - b) < 0.0001
+}
+
+fn rect_within(r: pluck.geometry.Rect, b: pluck.geometry.Rect) -> bool {
+    r.x >= b.x - 0.0001 && r.y >= b.y - 0.0001
+        && r.x + r.w <= b.x + b.w + 0.0001
+        && r.y + r.h <= b.y + b.h + 0.0001
+}
+
+test "drag normalizes direction and stays inside bounds" {
+    let bounds = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let r = pluck.geometry.selection_from_drag(
+        pluck.geometry.Point.new(500.0, 400.0),
+        pluck.geometry.Point.new(100.0, 50.0),
+        bounds,
+    )
+    assert eps_eq(r.x, 100.0) && eps_eq(r.y, 50.0)
+    assert eps_eq(r.w, 400.0) && eps_eq(r.h, 350.0)
+    assert rect_within(r, bounds)
+
+    let clamped = pluck.geometry.selection_from_drag(
+        pluck.geometry.Point.new(-50.0, 2000.0),
+        pluck.geometry.Point.new(2000.0, -10.0),
+        bounds,
+    )
+    assert rect_within(clamped, bounds)
+    assert eps_eq(clamped.w, 1440.0) && eps_eq(clamped.h, 900.0)
+}
+
+test "selection from random drags always stays within display bounds" (seed: u64, mut random: std.Tape) {
+    let bounds = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let ax = random.pick(2000).to_f64() - 250.0
+    let ay = random.pick(1400).to_f64() - 250.0
+    let bx = random.pick(2000).to_f64() - 250.0
+    let by = random.pick(1400).to_f64() - 250.0
+    let r = pluck.geometry.selection_from_drag(
+        pluck.geometry.Point.new(ax, ay),
+        pluck.geometry.Point.new(bx, by),
+        bounds,
+    )
+    assert rect_within(r, bounds)
+    assert r.w >= 0.0 && r.h >= 0.0
+    let expected_x = std.f64.min(std.f64.clamp(ax, 0.0, 1440.0), std.f64.clamp(bx, 0.0, 1440.0))
+    assert eps_eq(r.x, expected_x)
+}
+
+test "clamp_to keeps rect inside bounds and shrinks oversized rects" {
+    let bounds = pluck.geometry.Rect.new(0.0, 0.0, 1000.0, 800.0)
+    let r = pluck.geometry.Rect.new(-50.0, 700.0, 300.0, 200.0).clamp_to(bounds)
+    assert rect_within(r, bounds)
+    assert eps_eq(r.x, 0.0) && eps_eq(r.y, 600.0)
+    let big = pluck.geometry.Rect.new(-10.0, -10.0, 2000.0, 1600.0).clamp_to(bounds)
+    assert eps_eq(big.x, 0.0) && eps_eq(big.y, 0.0) && eps_eq(big.w, 1000.0) && eps_eq(big.h, 800.0)
+}
+
+test "resize handles are clamped to bounds and minimum size" (seed: u64, mut random: std.Tape) {
+    let bounds = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let x = random.pick(1200).to_f64()
+    let y = random.pick(700).to_f64()
+    let w = random.pick(200).to_f64() + 20.0
+    let h = random.pick(150).to_f64() + 20.0
+    let r = pluck.geometry.Rect.new(x, y, w, h).clamp_to(bounds)
+    let handle = random.pick(8).to_u8()
+    let px = random.pick(2000).to_f64() - 250.0
+    let py = random.pick(1400).to_f64() - 250.0
+    let out = r.resized(handle, pluck.geometry.Point.new(px, py), bounds, pluck.geometry.MIN_SELECTION)
+    assert rect_within(out, bounds)
+    assert out.w >= pluck.geometry.MIN_SELECTION - 0.0001
+    assert out.h >= pluck.geometry.MIN_SELECTION - 0.0001
+}
+
+test "resize changes only the expected edges" {
+    let bounds = pluck.geometry.Rect.new(0.0, 0.0, 1000.0, 800.0)
+    let r = pluck.geometry.Rect.new(100.0, 100.0, 200.0, 150.0)
+    let out = r.resized(
+        pluck.geometry.HANDLE_SE,
+        pluck.geometry.Point.new(400.0, 320.0),
+        bounds,
+        pluck.geometry.MIN_SELECTION,
+    )
+    assert eps_eq(out.x, 100.0) && eps_eq(out.y, 100.0)
+    assert eps_eq(out.w, 300.0) && eps_eq(out.h, 220.0)
+
+    let nw = r.resized(
+        pluck.geometry.HANDLE_NW,
+        pluck.geometry.Point.new(150.0, 180.0),
+        bounds,
+        pluck.geometry.MIN_SELECTION,
+    )
+    assert eps_eq(nw.x, 150.0) && eps_eq(nw.y, 180.0)
+    assert eps_eq(nw.w, 150.0) && eps_eq(nw.h, 70.0)
+
+    // Shrinking past the opposite edge stops at minimum size.
+    let min = r.resized(
+        pluck.geometry.HANDLE_NW,
+        pluck.geometry.Point.new(1000.0, 1000.0),
+        bounds,
+        pluck.geometry.MIN_SELECTION,
+    )
+    assert eps_eq(min.w, pluck.geometry.MIN_SELECTION)
+    assert eps_eq(min.h, pluck.geometry.MIN_SELECTION)
+}
+
+test "move is clamped to display bounds" {
+    let bounds = pluck.geometry.Rect.new(0.0, 0.0, 1000.0, 800.0)
+    let r = pluck.geometry.Rect.new(100.0, 100.0, 200.0, 150.0)
+    let moved = r.moved_by(5000.0, 5000.0, bounds)
+    assert eps_eq(moved.x, 800.0) && eps_eq(moved.y, 650.0)
+    let back = r.moved_by(-5000.0, -5000.0, bounds)
+    assert eps_eq(back.x, 0.0) && eps_eq(back.y, 0.0)
+}
+
+test "handle hit-testing round-trips all eight handles" {
+    let r = pluck.geometry.Rect.new(300.0, 200.0, 400.0, 300.0)
+    let ps = pluck.geometry.handle_positions(r)
+    for i in 0..8u64 {
+        let hit = pluck.geometry.hit_handle(r, ps[i], pluck.geometry.HANDLE_RADIUS)
+        match hit {
+            .Some(h) => assert h.to_u64() == i,
+            .None => assert false,
+        }
+    }
+    let inside = pluck.geometry.hit_selection(
+        r,
+        pluck.geometry.Point.new(500.0, 350.0),
+        pluck.geometry.HANDLE_RADIUS,
+    )
+    assert inside is .Inside
+    let outside = pluck.geometry.hit_selection(
+        r,
+        pluck.geometry.Point.new(50.0, 50.0),
+        pluck.geometry.HANDLE_RADIUS,
+    )
+    assert outside is .None
+}
+
+test "retina pixel conversion rounds edges consistently" {
+    let r = pluck.geometry.Rect.new(10.0, 20.0, 100.0, 50.0)
+    let p = pluck.geometry.to_pixels(r, 2.0)
+    assert p.x == 20 && p.y == 40 && p.w == 200 && p.h == 100
+    let p1 = pluck.geometry.to_pixels(pluck.geometry.Rect.new(10.5, 0.0, 10.0, 10.0), 1.0)
+    assert p1.x == 11 && p1.w == 10
+    let half = pluck.geometry.to_pixels(pluck.geometry.Rect.new(0.25, 0.0, 1.0, 1.0), 2.0)
+    assert half.x == 1 && half.w == 2
+}

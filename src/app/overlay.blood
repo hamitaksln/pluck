@@ -1,0 +1,224 @@
+/// Collaboration layer between the app state machine, overlay interactions, and the bridge.
+namespace pluck.overlay
+
+pub fn present(mut state: pluck.state.State) needs { macos_ffi.Bridge } {
+    if !state.capture.active { return }
+    let now = macos_ffi.now_ms()
+    pluck.overlay_draw.draw_overlay(mut state.capture, state.font, now)
+    let _ = macos_ffi.overlay_present(
+        state.capture.frame.pixels.view_of(),
+        state.capture.pixel_w,
+        state.capture.pixel_h,
+    )
+    state.capture.dirty = false
+}
+
+pub fn close_capture(mut state: pluck.state.State) needs { macos_ffi.Bridge } {
+    macos_ffi.overlay_close()
+    state.capture.clear()
+    state.mode = pluck.state.Mode.Idle
+}
+
+pub fn start_capture(mut state: pluck.state.State, full_mode: bool) needs { macos_ffi.Bridge, std.sys.Stdio, std.sys.Env } {
+    if state.capture.active { return }
+    // Let ScreenCaptureKit try first: CGPreflightScreenCaptureAccess can lag behind a grant.
+    let info = match macos_ffi.active_display_info() {
+        .Some(i) => i,
+        .None => {
+            std.sys.Stdio.eprintln("pluck: no active display found")
+            return
+        }
+    }
+    let pw = info.pixel_width
+    let ph = info.pixel_height
+    if pw <= 0 || ph <= 0 {
+        std.sys.Stdio.eprintln("pluck: invalid display size")
+        return
+    }
+    let trace = std.sys.Env.var("PLUCK_CAPTURE_TRACE") is .Some(_)
+    let t0 = std.perf.now_ns()
+    let n = pw.to_u64() * ph.to_u64() * 4u64
+    let pixels = Vec.filled<u8>(n, 0u8)
+    let t1 = std.perf.now_ns()
+    let rc = macos_ffi.capture_active(mut pixels.slice_mut(0, n))
+    let t2 = std.perf.now_ns()
+    if rc != 0 {
+        std.sys.Stdio.eprintln("pluck: screen capture failed (code $rc)")
+        if !macos_ffi.permission_status() || rc == -1 || rc == -5 || rc == -6 || rc == -7 {
+            macos_ffi.show_permission_guide()
+        }
+        return
+    }
+
+    state.capture.clear()
+    state.capture.active = true
+    state.capture.full_mode = full_mode
+    state.capture.display_id = info.display_id
+    state.capture.display_w = info.logical_width
+    state.capture.display_h = info.logical_height
+    state.capture.scale = info.scale
+    state.capture.pixel_w = pw.to_u32()
+    state.capture.pixel_h = ph.to_u32()
+    state.capture.screenshot = move pixels
+    state.capture.frame = pluck.render.Frame.new(pw.to_u32(), ph.to_u32())
+
+    if full_mode {
+        state.capture.selection = pluck.geometry.Rect.new(0.0, 0.0, info.logical_width, info.logical_height)
+        state.capture.has_selection = true
+        state.mode = pluck.state.Mode.Editing
+    } else {
+        state.capture.selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+        state.capture.has_selection = false
+        state.mode = pluck.state.Mode.Selecting
+    }
+
+    // Render before opening so the very first frame shown is complete.
+    let now = macos_ffi.now_ms()
+    pluck.overlay_draw.draw_overlay(mut state.capture, state.font, now)
+    let t3 = std.perf.now_ns()
+    let open_rc = macos_ffi.overlay_open(
+        state.capture.frame.pixels.view_of(),
+        state.capture.pixel_w,
+        state.capture.pixel_h,
+        state.capture.scale,
+        full_mode,
+    )
+    if open_rc != 0 {
+        std.sys.Stdio.eprintln("pluck: overlay open failed (code $open_rc)")
+        macos_ffi.overlay_close()
+        state.capture.clear()
+        state.mode = pluck.state.Mode.Idle
+        return
+    }
+    let t4 = std.perf.now_ns()
+    if trace {
+        let alloc_ms = (t1 - t0).to_f64() / 1000000.0
+        let cap_ms = (t2 - t1).to_f64() / 1000000.0
+        let draw_ms = (t3 - t2).to_f64() / 1000000.0
+        let open_ms = (t4 - t3).to_f64() / 1000000.0
+        std.sys.Stdio.eprintln("pluck-trace: alloc=${alloc_ms}ms capture=${cap_ms}ms draw=${draw_ms}ms open=${open_ms}ms")
+    }
+    macos_ffi.overlay_set_cursor(state.capture.cursor)
+    state.capture.dirty = false
+}
+
+pub fn handle_event(mut state: pluck.state.State, ev: macos_ffi.Event) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    if !state.capture.active { return }
+    let now = macos_ffi.now_ms()
+    let is_move = ev.kind == macos_ffi.EV_OVERLAY_MOUSE_MOVE
+    let changed = false
+    let cmd = match ev.kind {
+        macos_ffi.EV_OVERLAY_MOUSE_DOWN => {
+            state.capture.on_mouse_down(pluck.geometry.Point.new(ev.x, ev.y), ev.a, ev.c.to_u32())
+        }
+        macos_ffi.EV_OVERLAY_MOUSE_DRAG => {
+            state.capture.on_mouse_drag(pluck.geometry.Point.new(ev.x, ev.y), ev.c.to_u32())
+            pluck.session.Command.None
+        }
+        macos_ffi.EV_OVERLAY_MOUSE_UP => {
+            state.capture.on_mouse_up(pluck.geometry.Point.new(ev.x, ev.y), ev.c.to_u32())
+            pluck.session.Command.None
+        }
+        macos_ffi.EV_OVERLAY_MOUSE_MOVE => {
+            let moved = state.capture.on_mouse_move(pluck.geometry.Point.new(ev.x, ev.y))
+            if moved { changed = true }
+            pluck.session.Command.None
+        }
+        macos_ffi.EV_OVERLAY_SCROLL => {
+            state.capture.on_scroll(ev.dy, now)
+            pluck.session.Command.None
+        }
+        macos_ffi.EV_OVERLAY_KEY_DOWN => {
+            let text = ev.text_str()
+            state.capture.on_key_down(ev.b.to_u32(), ev.c.to_u32(), move text, now)
+        }
+        _ => pluck.session.Command.None,
+    }
+
+    // Keep the coarse mode in sync with selection state.
+    if state.capture.has_selection && state.mode == pluck.state.Mode.Selecting {
+        state.mode = pluck.state.Mode.Editing
+    }
+    if !state.capture.has_selection && state.mode == pluck.state.Mode.Editing && !state.capture.full_mode {
+        state.mode = pluck.state.Mode.Selecting
+    }
+
+    if state.capture.refresh_cursor() {
+        macos_ffi.overlay_set_cursor(state.capture.cursor)
+        changed = true
+    }
+
+    match cmd {
+        .Copy => {
+            if pluck.export.copy_capture(mut state) {
+                close_capture(mut state)
+                return
+            }
+        }
+        .Save => {
+            if pluck.export.save_capture(mut state) {
+                close_capture(mut state)
+                return
+            }
+        }
+        .Close => {
+            close_capture(mut state)
+            return
+        }
+        .None => {}
+    }
+
+    if !is_move || changed {
+        state.capture.dirty = true
+    }
+}
+
+/// Expire the transient width/font-size hint pill.
+pub fn tick(mut state: pluck.state.State) needs { macos_ffi.Bridge } {
+    if state.capture.active && state.capture.hint_active {
+        let now = macos_ffi.now_ms()
+        if now >= state.capture.hint_until_ms {
+            state.capture.hint_active = false
+            state.capture.dirty = true
+        }
+    }
+}
+
+/// One iteration of the main event loop: drain every queued event, then present at most one
+/// coalesced frame. Returns nothing; callers loop until `state.running` is false.
+pub fn loop_step(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let had_events = false
+    let draining = true
+    while draining {
+        match macos_ffi.poll_event() {
+            .Some(ev) => {
+                had_events = true
+                if ev.kind >= 20 && ev.kind <= 25 {
+                    handle_event(mut state, ev)
+                } else {
+                    match pluck.actions.from_event(ev) {
+                        .Some(action) => pluck.state.dispatch(mut state, action),
+                        .None => {},
+                    }
+                }
+            }
+            .None => {
+                draining = false
+            }
+        }
+    }
+
+    tick(mut state)
+    if state.capture.active && state.capture.dirty {
+        present(mut state)
+    }
+
+    let wait_ms: i32 = if had_events {
+        0
+    } else if state.capture.active && state.capture.hint_active {
+        8
+    } else {
+        32
+    }
+    macos_ffi.pump(wait_ms)
+}

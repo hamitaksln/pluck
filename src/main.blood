@@ -1,0 +1,56 @@
+/// Pluck — Lightshot-inspired macOS screenshot and annotation app.
+namespace pluck
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+    provide { macos_ffi.Bridge } {
+        if std.sys.Env.var("PLUCK_PREVIEW_DIR") is .Some(dir) {
+            let font = pluck.font.Font.load()
+            pluck.preview.run(dir, font)
+            return 0
+        }
+
+        let config_path = pluck.config.default_path()
+        let config = pluck.config.load_from(config_path)
+        let state = pluck.state.State.new(config, move config_path)
+
+        let _ = macos_ffi.app_init()
+        if macos_ffi.permission_status() {
+            macos_ffi.prefetch_capture()
+        }
+
+        if std.sys.Env.var("PLUCK_CAPTURE_PROBE") is .Some(_) {
+            pluck.overlay_smoke.probe()
+            macos_ffi.app_shutdown()
+            return 0
+        }
+
+        // Register hotkeys and paint the initial menu / settings labels.
+        let status = pluck.state.apply_shortcuts(state)
+        state.hotkey_status = status
+        if status != 0 {
+            std.sys.Stdio.eprintln("pluck: warning: could not register configured global hotkeys (status $status)")
+        }
+
+        if std.sys.Env.var("PLUCK_PERF_PROBE") is .Some(_) {
+            pluck.overlay_smoke.perf_probe(mut state)
+        } else if std.sys.Env.var("PLUCK_REAL_CAPTURE") is .Some(_) {
+            pluck.overlay_smoke.run_real(mut state)
+        } else if std.sys.Env.var("PLUCK_OVERLAY_SMOKE") is .Some(_) {
+            pluck.overlay_smoke.run(mut state)
+        } else if std.sys.Env.var("PLUCK_SMOKE") is .Some(_) {
+            pluck.smoke.run(mut state)
+        } else {
+            // First-launch / ungranted permission: ask macOS once through the native flow.
+            if !macos_ffi.permission_status() {
+                let _ = macos_ffi.permission_request()
+                std.sys.Stdio.eprintln("pluck: screen recording permission requested; use System Settings → Privacy & Security → Screen & System Audio Recording to allow Pluck.")
+            }
+            while state.running {
+                pluck.overlay.loop_step(mut state)
+            }
+        }
+
+        macos_ffi.app_shutdown()
+        0
+    }
+}

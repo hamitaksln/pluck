@@ -1,0 +1,265 @@
+/// Hotkey configuration model for Pluck.
+///
+/// Pure data + validation + JSON serialization live here; filesystem persistence
+/// is limited to `load_from` / `save_to` so tests can use `std.sys.MemFs`.
+namespace pluck.config
+
+// Canonical modifier bits (independent of Carbon / Cocoa flag values).
+pub const MOD_SHIFT: u32 = 1
+pub const MOD_CTRL: u32 = 2
+pub const MOD_OPT: u32 = 4
+pub const MOD_CMD: u32 = 8
+
+// ANSI virtual key codes used as defaults.
+pub const KEY_F1: u32 = 122
+pub const KEY_F2: u32 = 120
+pub const KEY_ESCAPE: u32 = 53
+pub const KEY_UNSET: u32 = 65535
+
+@derive(std.Json, Copy, Eq)
+pub struct Shortcut {
+    pub modifiers: u32 = 0,
+    pub key_code: u32 = KEY_UNSET,
+}
+
+@derive(std.Json, Copy, Eq)
+pub struct Config {
+    pub selected: Shortcut = Shortcut {},
+    pub full: Shortcut = Shortcut {},
+}
+
+pub fn Shortcut.new(modifiers: u32, key_code: u32) -> Shortcut {
+    Shortcut { modifiers, key_code }
+}
+
+pub fn Config.default() -> Config {
+    Config {
+        selected: Shortcut.new(MOD_SHIFT, KEY_F1),
+        full: Shortcut.new(MOD_SHIFT, KEY_F2),
+    }
+}
+
+/// macOS-style modifier glyphs in the standard order: ⌃⌥⇧⌘.
+pub fn modifiers_label(modifiers: u32) -> str {
+    let s: str = ""
+    if (modifiers & MOD_CTRL) != 0 { s.push("⌃") }
+    if (modifiers & MOD_OPT) != 0 { s.push("⌥") }
+    if (modifiers & MOD_SHIFT) != 0 { s.push("⇧") }
+    if (modifiers & MOD_CMD) != 0 { s.push("⌘") }
+    s
+}
+
+pub fn is_function_key(key_code: u32) -> bool {
+    key_code == 122 || key_code == 120 || key_code == 99 || key_code == 118
+        || key_code == 96 || key_code == 97 || key_code == 98 || key_code == 100
+        || key_code == 101 || key_code == 109 || key_code == 103 || key_code == 111
+        || key_code == 105 || key_code == 107 || key_code == 113 || key_code == 106
+        || key_code == 64 || key_code == 79 || key_code == 80 || key_code == 90
+}
+
+/// Human-readable key name for an ANSI key code, or "" for an unknown code.
+pub fn key_label(key_code: u32) -> str {
+    match key_code {
+        122 => "F1",
+        120 => "F2",
+        99 => "F3",
+        118 => "F4",
+        96 => "F5",
+        97 => "F6",
+        98 => "F7",
+        100 => "F8",
+        101 => "F9",
+        109 => "F10",
+        103 => "F11",
+        111 => "F12",
+        105 => "F13",
+        107 => "F14",
+        113 => "F15",
+        106 => "F16",
+        64 => "F17",
+        79 => "F18",
+        80 => "F19",
+        90 => "F20",
+        0 => "A",
+        11 => "B",
+        8 => "C",
+        2 => "D",
+        14 => "E",
+        3 => "F",
+        5 => "G",
+        4 => "H",
+        34 => "I",
+        38 => "J",
+        40 => "K",
+        37 => "L",
+        46 => "M",
+        45 => "N",
+        31 => "O",
+        35 => "P",
+        12 => "Q",
+        15 => "R",
+        1 => "S",
+        17 => "T",
+        32 => "U",
+        9 => "V",
+        13 => "W",
+        7 => "X",
+        16 => "Y",
+        6 => "Z",
+        29 => "0",
+        18 => "1",
+        19 => "2",
+        20 => "3",
+        21 => "4",
+        23 => "5",
+        22 => "6",
+        26 => "7",
+        28 => "8",
+        25 => "9",
+        49 => "Space",
+        36 => "Return",
+        76 => "Enter",
+        48 => "Tab",
+        51 => "Delete",
+        117 => "Forward Delete",
+        123 => "←",
+        124 => "→",
+        125 => "↓",
+        126 => "↑",
+        115 => "Home",
+        119 => "End",
+        116 => "Page Up",
+        121 => "Page Down",
+        27 => "-",
+        24 => "=",
+        33 => "[",
+        30 => "]",
+        42 => "\\",
+        41 => ";",
+        39 => "'",
+        43 => ",",
+        47 => ".",
+        44 => "/",
+        50 => "`",
+        _ => "",
+    }
+}
+
+pub fn is_known_key(key_code: u32) -> bool {
+    key_label(key_code).len() > 0
+}
+
+pub fn shortcut_label(sc: Shortcut) -> str {
+    let s = modifiers_label(sc.modifiers)
+    let key = key_label(sc.key_code)
+    if key.len() > 0 {
+        s.push(key)
+    } else {
+        s.push("Key $${sc.key_code}")
+    }
+    s
+}
+
+/// Validate a single shortcut. Returns a user-facing message on failure.
+pub fn validate_shortcut(sc: Shortcut) -> Option<str> {
+    if !is_known_key(sc.key_code) {
+        return .Some("Unsupported key. Press a letter, number, function key, or symbol key.")
+    }
+    if sc.key_code == KEY_ESCAPE {
+        return .Some("Esc is reserved for cancelling capture.")
+    }
+    if sc.modifiers == 0 && !is_function_key(sc.key_code) {
+        return .Some("Shortcut needs at least one modifier (⌘, ⌃, ⌥, or ⇧).")
+    }
+    if (sc.modifiers & ~(MOD_SHIFT | MOD_CTRL | MOD_OPT | MOD_CMD)) != 0 {
+        return .Some("Unsupported modifier.")
+    }
+    .None
+}
+
+pub fn slot_name(slot: u8) -> str {
+    if slot == 1 { "Capture Selected Area" } else { "Capture Full Area" }
+}
+
+pub enum AssignOutcome {
+    Updated(Config),
+    Rejected(str),
+}
+
+/// Validate and assign a shortcut to slot 1 (selected area) or slot 2 (full area).
+pub fn try_assign(cfg: Config, slot: u8, sc: Shortcut) -> AssignOutcome {
+    if slot != 1 && slot != 2 {
+        return .Rejected("Unknown shortcut slot.")
+    }
+    if validate_shortcut(sc) is .Some(msg) {
+        return .Rejected(msg)
+    }
+    let other_slot: u8 = if slot == 1 { 2 } else { 1 }
+    let other = if slot == 1 { cfg.full } else { cfg.selected }
+    if other == sc {
+        let msg = "Already used by ${slot_name(other_slot)}."
+        return .Rejected(msg)
+    }
+    let next = if slot == 1 {
+        Config { selected: sc, full: cfg.full }
+    } else {
+        Config { selected: cfg.selected, full: sc }
+    }
+    .Updated(next)
+}
+
+/// Validate a whole config (used when loading from disk).
+pub fn validate_config(cfg: Config) -> Option<str> {
+    if validate_shortcut(cfg.selected) is .Some(msg) { return .Some(msg) }
+    if validate_shortcut(cfg.full) is .Some(msg) { return .Some(msg) }
+    if cfg.selected == cfg.full {
+        return .Some("Both actions use the same shortcut.")
+    }
+    .None
+}
+
+pub fn encode_config(cfg: Config) -> str {
+    let s = std.json.encode<Config>(cfg)
+    s.push("\n")
+    s
+}
+
+/// Decode JSON, falling back to defaults on any malformed or invalid content.
+pub fn decode_config(text: str) -> Config {
+    let parsed = try { std.json.decode<Config>(text)? } catch { _ => return Config.default() }
+    if (validate_config(parsed)) is .Some(_) {
+        return Config.default()
+    }
+    parsed
+}
+
+pub fn load_from(path: str) -> Config needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.trim().len() == 0 {
+        return Config.default()
+    }
+    decode_config(text)
+}
+
+pub fn save_to(path: str, cfg: Config) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.parent(path) ?? "."
+    std.sys.Fs.make_dir_all(dir)?
+    std.sys.write_text(path, encode_config(cfg))?
+}
+
+pub fn config_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) => {
+            let s = home
+            s.push("/Library/Application Support/Pluck")
+            s
+        }
+        .None => "/tmp/pluck",
+    }
+}
+
+pub fn default_path() -> str needs { std.sys.Env } {
+    let s = config_dir()
+    s.push("/config.json")
+    s
+}

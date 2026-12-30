@@ -1,0 +1,140 @@
+namespace pluck.layout.tests
+
+fn within(r: pluck.geometry.Rect, d: pluck.geometry.Rect) -> bool {
+    r.x >= d.x - 0.001 && r.y >= d.y - 0.001
+        && r.x + r.w <= d.x + d.w + 0.001
+        && r.y + r.h <= d.y + d.h + 0.001
+}
+
+fn overlaps(a: pluck.geometry.Rect, b: pluck.geometry.Rect) -> bool {
+    a.intersects(b)
+}
+
+test "toolbars never overflow the screen for random selections" (seed: u64, mut random: std.Tape) {
+    let displays = [
+        pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0),
+        pluck.geometry.Rect.new(0.0, 0.0, 3440.0, 1440.0),
+        pluck.geometry.Rect.new(0.0, 0.0, 800.0, 600.0),
+        pluck.geometry.Rect.new(-1280.0, 0.0, 1280.0, 800.0),
+    ]
+    let d = displays[random.pick(4)]
+    let x = d.x + random.pick(1400).to_f64()
+    let y = d.y + random.pick(800).to_f64()
+    let w = random.pick(3500).to_f64() + 8.0
+    let h = random.pick(1500).to_f64() + 8.0
+    let sel = pluck.geometry.Rect.new(x, y, w, h).clamp_to(d)
+    let ann = pluck.layout.annotation_toolbar_rect(sel, d)
+    let act = pluck.layout.action_toolbar_rect(sel, d)
+    assert within(ann, d)
+    assert within(act, d)
+    let pal = pluck.layout.palette_rect(sel, d)
+    assert within(pal, d)
+    let badge = pluck.layout.badge_rect(sel, d, 64.0, 12.0)
+    assert within(badge, d)
+    let tip = pluck.layout.tooltip_rect(sel, d, true, 2, 80.0, 12.0)
+    assert within(tip, d)
+    let tip2 = pluck.layout.tooltip_rect(sel, d, false, 0, 80.0, 12.0)
+    assert within(tip2, d)
+}
+
+test "full-area selection docks both toolbars inside the display" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let sel = d
+    let ann = pluck.layout.annotation_toolbar_rect(sel, d)
+    let act = pluck.layout.action_toolbar_rect(sel, d)
+    assert within(ann, d)
+    assert within(act, d)
+    assert !overlaps(ann, act)
+    // Docked inside near the edges.
+    assert ann.x > d.x + d.w * 0.8
+    assert act.y > d.y + d.h * 0.8
+}
+
+test "toolbars prefer outside the selection when there is room" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let sel = pluck.geometry.Rect.new(200.0, 150.0, 500.0, 350.0)
+    let ann = pluck.layout.annotation_toolbar_rect(sel, d)
+    assert ann.x > sel.x + sel.w
+    assert ann.y >= sel.y
+    let act = pluck.layout.action_toolbar_rect(sel, d)
+    assert act.y > sel.y + sel.h
+    assert act.x + act.w <= sel.x + sel.w + 0.001
+}
+
+test "toolbars flip and clamp on every edge and corner" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 1000.0, 800.0)
+    let w = 300.0
+    let h = 200.0
+    let xs: [f64; 3] = [0.0, 700.0, 350.0]
+    let ys: [f64; 3] = [0.0, 600.0, 300.0]
+    for x in xs {
+        for y in ys {
+            let sel = pluck.geometry.Rect.new(x, y, w, h)
+            let ann = pluck.layout.annotation_toolbar_rect(sel, d)
+            let act = pluck.layout.action_toolbar_rect(sel, d)
+            assert within(ann, d)
+            assert within(act, d)
+        }
+    }
+}
+
+test "button hit testing maps indices to tools and actions" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let sel = pluck.geometry.Rect.new(200.0, 150.0, 500.0, 350.0)
+    let i = 0u64
+    while i < pluck.layout.ANNOTATION_BUTTON_COUNT {
+        let r = pluck.layout.annotation_button_rect(sel, d, i)
+        let c = r.center()
+        match pluck.layout.hit_toolbar(sel, d, c) {
+            .AnnotationButton(hit) => assert hit.to_u64() == i,
+            _ => assert false,
+        }
+        i += 1
+    }
+    let j = 0u64
+    while j < pluck.layout.ACTION_BUTTON_COUNT {
+        let r = pluck.layout.action_button_rect(sel, d, j)
+        let c = r.center()
+        match pluck.layout.hit_toolbar(sel, d, c) {
+            .ActionButton(hit) => assert hit.to_u64() == j,
+            _ => assert false,
+        }
+        j += 1
+    }
+    let far = pluck.geometry.Point.new(20.0, 20.0)
+    assert pluck.layout.hit_toolbar(sel, d, far) is .None
+
+    assert pluck.layout.tool_for_button(2) is .Some(.Arrow)
+    assert pluck.layout.tool_for_button(6) is .None
+    assert pluck.layout.tool_button_index(.Text) is .Some(5)
+}
+
+test "palette hit testing finds every swatch" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let sel = pluck.geometry.Rect.new(400.0, 300.0, 400.0, 300.0)
+    let pal = pluck.layout.palette_rect(sel, d)
+    let i = 0u64
+    while i < pluck.annotation.PALETTE_COUNT {
+        let c = pluck.layout.swatch_rect(pal, i).center()
+        match pluck.layout.hit_palette(sel, d, c) {
+            .Some(hit) => assert hit == i,
+            .None => assert false,
+        }
+        i += 1
+    }
+}
+
+test "badge shifts inside when selection touches the top edge" {
+    let d = pluck.geometry.Rect.new(0.0, 0.0, 1440.0, 900.0)
+    let sel = pluck.geometry.Rect.new(100.0, 2.0, 300.0, 200.0)
+    let badge = pluck.layout.badge_rect(sel, d, 64.0, 12.0)
+    assert within(badge, d)
+    assert badge.y >= sel.y
+    let sel2 = pluck.geometry.Rect.new(100.0, 300.0, 300.0, 200.0)
+    let badge2 = pluck.layout.badge_rect(sel2, d, 64.0, 12.0)
+    assert badge2.y + badge2.h <= sel2.y
+    // Near the right edge the badge clamps inside.
+    let sel3 = pluck.geometry.Rect.new(1380.0, 300.0, 60.0, 100.0)
+    let badge3 = pluck.layout.badge_rect(sel3, d, 120.0, 12.0)
+    assert within(badge3, d)
+}

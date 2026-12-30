@@ -1,0 +1,125 @@
+namespace pluck.config.tests
+
+test "defaults are Shift+F1 and Shift+F2" {
+    let cfg = pluck.config.Config.default()
+    assert cfg.selected == pluck.config.Shortcut.new(pluck.config.MOD_SHIFT, pluck.config.KEY_F1)
+    assert cfg.full == pluck.config.Shortcut.new(pluck.config.MOD_SHIFT, pluck.config.KEY_F2)
+    assert pluck.config.shortcut_label(cfg.selected) == "⇧F1"
+    assert pluck.config.shortcut_label(cfg.full) == "⇧F2"
+}
+
+test "modifier labels use macOS glyph order" {
+    assert pluck.config.modifiers_label(pluck.config.MOD_CMD | pluck.config.MOD_SHIFT) == "⇧⌘"
+    assert pluck.config.modifiers_label(
+        pluck.config.MOD_CTRL | pluck.config.MOD_OPT | pluck.config.MOD_SHIFT | pluck.config.MOD_CMD
+    ) == "⌃⌥⇧⌘"
+    assert pluck.config.modifiers_label(0) == ""
+}
+
+test "key labels cover function keys, letters, digits, and symbols" {
+    assert pluck.config.key_label(122) == "F1"
+    assert pluck.config.key_label(120) == "F2"
+    assert pluck.config.key_label(0) == "A"
+    assert pluck.config.key_label(49) == "Space"
+    assert pluck.config.key_label(123) == "←"
+    assert !pluck.config.is_known_key(250)
+    assert pluck.config.is_function_key(122)
+    assert !pluck.config.is_function_key(0)
+}
+
+test "validation rejects modifier-less keys, Esc, and unknown keys" {
+    let plain_a = pluck.config.Shortcut.new(0, 0)
+    assert (pluck.config.validate_shortcut(plain_a)) is .Some(_)
+
+    let esc = pluck.config.Shortcut.new(pluck.config.MOD_SHIFT, pluck.config.KEY_ESCAPE)
+    assert (pluck.config.validate_shortcut(esc)) is .Some(_)
+
+    let unknown = pluck.config.Shortcut.new(pluck.config.MOD_CMD, 250)
+    assert (pluck.config.validate_shortcut(unknown)) is .Some(_)
+
+    // Function keys may be bound without modifiers.
+    let bare_f3 = pluck.config.Shortcut.new(0, 99)
+    assert (pluck.config.validate_shortcut(bare_f3)) is .None
+
+    let ok = pluck.config.Shortcut.new(pluck.config.MOD_CMD | pluck.config.MOD_SHIFT, 1)
+    assert (pluck.config.validate_shortcut(ok)) is .None
+}
+
+test "assign updates one slot and rejects duplicates" {
+    let cfg = pluck.config.Config.default()
+    let sc = pluck.config.Shortcut.new(pluck.config.MOD_CMD, 1)
+    match pluck.config.try_assign(cfg, 1, sc) {
+        .Updated(next) => {
+            assert next.selected == sc
+            assert next.full == cfg.full
+        }
+        .Rejected(_) => assert false,
+    }
+
+    match pluck.config.try_assign(cfg, 2, sc) {
+        .Updated(next) => {
+            assert next.selected == cfg.selected
+            assert next.full == sc
+        }
+        .Rejected(_) => assert false,
+    }
+
+    let duplicate = pluck.config.try_assign(cfg, 2, cfg.selected)
+    match duplicate {
+        .Updated(_) => assert false,
+        .Rejected(msg) => assert msg.contains("Capture Selected Area"),
+    }
+
+    let duplicate_back = pluck.config.try_assign(cfg, 1, cfg.full)
+    match duplicate_back {
+        .Updated(_) => assert false,
+        .Rejected(msg) => assert msg.contains("Capture Full Area"),
+    }
+}
+
+test "config JSON round-trips" {
+    let cfg = pluck.config.Config.default()
+    let text = pluck.config.encode_config(cfg)
+    assert text.ends_with("\n")
+    assert text.contains("\"selected\"")
+    assert text.contains("\"key_code\"")
+    assert pluck.config.decode_config(text) == cfg
+
+    let custom = pluck.config.Config {
+        selected: pluck.config.Shortcut.new(pluck.config.MOD_CMD, 1),
+        full: pluck.config.Shortcut.new(pluck.config.MOD_OPT, 19),
+    }
+    assert pluck.config.decode_config(pluck.config.encode_config(custom)) == custom
+}
+
+test "malformed or invalid config falls back to defaults" {
+    let defaults = pluck.config.Config.default()
+    assert pluck.config.decode_config("") == defaults
+    assert pluck.config.decode_config("not json") == defaults
+    assert pluck.config.decode_config("{}") == defaults
+    // Duplicate bindings are invalid.
+    let dup = "{\"selected\":{\"modifiers\":1,\"key_code\":122},\"full\":{\"modifiers\":1,\"key_code\":122}}"
+    assert pluck.config.decode_config(dup) == defaults
+    // Missing modifier on a letter key is invalid.
+    let plain = "{\"selected\":{\"modifiers\":0,\"key_code\":0},\"full\":{\"modifiers\":1,\"key_code\":120}}"
+    assert pluck.config.decode_config(plain) == defaults
+}
+
+test "config persists through MemFs" {
+    provide { std.sys.MemFs } {
+        let path = "/home/test/Library/Application Support/Pluck/config.json"
+        let cfg = pluck.config.Config {
+            selected: pluck.config.Shortcut.new(pluck.config.MOD_CMD | pluck.config.MOD_SHIFT, 1),
+            full: pluck.config.Shortcut.new(pluck.config.MOD_CTRL, 19),
+        }
+        pluck.config.save_to(path, cfg)?
+        let loaded = pluck.config.load_from(path)
+        assert loaded == cfg
+    }
+}
+
+test "missing config file loads defaults" {
+    provide { std.sys.MemFs } {
+        assert pluck.config.load_from("/nope/config.json") == pluck.config.Config.default()
+    }
+}

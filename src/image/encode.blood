@@ -1,0 +1,142 @@
+/// PNG encoding in pure Blood (RGBA8, filter 0, zlib via std.compress.deflate).
+namespace pluck.image.encode
+
+const PNG_SIGNATURE: [u8; 8] = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8];
+
+fn make_crc_table() -> [u32; 256] {
+    let table: [u32; 256] = [0u32; 256]
+    let n = 0u32
+    while n < 256 {
+        let c = n
+        let k = 0u32
+        while k < 8 {
+            if (c & 1u32) != 0 {
+                c = 0xEDB88320u32 ^ (c >> 1u32)
+            } else {
+                c = c >> 1u32
+            }
+            k += 1
+        }
+        table[n.to_u64()] = c
+        n += 1
+    }
+    table
+}
+
+fn crc_begin() -> u32 {
+    0xFFFFFFFFu32
+}
+
+fn crc_update(table: [u32; 256], start: u32, bytes: [u8]) -> u32 {
+    let c = start
+    for b in bytes {
+        let idx = ((c ^ b.to_u32()) & 0xFFu32).to_u64()
+        c = table[idx] ^ (c >> 8u32)
+    }
+    c
+}
+
+fn crc_finish(c: u32) -> u32 {
+    c ^ 0xFFFFFFFFu32
+}
+
+pub fn crc32(bytes: [u8]) -> u32 {
+    let table = make_crc_table()
+    crc_finish(crc_update(table, crc_begin(), bytes))
+}
+
+fn push_chunk(mut out: std.bytes.Bytes, table: [u32; 256], kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    out.push_str(kind)
+    out.push_bytes(data)
+    let kind_bytes = std.bytes.of_str(kind)
+    let c = crc_update(table, crc_begin(), kind_bytes)
+    let c2 = crc_update(table, c, data)
+    out.push_u32_be(crc_finish(c2))
+}
+
+pub fn encode_png(width: u32, height: u32, pixels: [u8]) -> Vec<u8> {
+    if width == 0 || height == 0 {
+        return Vec.new<u8>()
+    }
+    let w = width.to_u64()
+    let h = height.to_u64()
+    let row_bytes = w * 4u64
+    let need = row_bytes * h
+    if pixels.len() < need {
+        return Vec.new<u8>()
+    }
+
+    // Raw scanlines with filter byte 0 per row.
+    let raw_stride = 1u64 + row_bytes
+    let raw = Vec.filled<u8>(raw_stride * h, 0u8)
+    let y = 0u64
+    while y < h {
+        let src_start = y * row_bytes
+        let dst_start = y * raw_stride + 1u64
+        let _ = std.slice.copy_bytes(
+            mut raw.slice_mut(dst_start, dst_start + row_bytes),
+            pixels[src_start..src_start + row_bytes],
+        )
+        y += 1
+    }
+
+    let compressed = std.compress.deflate.deflate_zlib_level(raw.view_of(), 6u8)
+
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_SIGNATURE)
+
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(width)
+    header.push_u32_be(height)
+    header.push_byte(8u8)  // bit depth
+    header.push_byte(6u8)  // color type RGBA
+    header.push_byte(0u8)  // compression method
+    header.push_byte(0u8)  // filter method
+    header.push_byte(0u8)  // no interlace
+    let table = make_crc_table()
+    push_chunk(mut out, table, "IHDR", header.view_of())
+    push_chunk(mut out, table, "IDAT", compressed.view_of())
+    let empty = Vec.filled<u8>(0u64, 0u8)
+    push_chunk(mut out, table, "IEND", empty.view_of())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn read_u32_be(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() << 24u32
+        | bytes[at + 1].to_u32() << 16u32
+        | bytes[at + 2].to_u32() << 8u32
+        | bytes[at + 3].to_u32()
+}
+
+/// Locate a chunk's data slice in a PNG (test/debug helper). Returns (offset, length).
+pub fn find_chunk(png: [u8], kind: str) -> Option<(u64, u64)> {
+    if png.len() < 8 { return .None }
+    let target = std.bytes.of_str(kind)
+    let pos = 8u64
+    while pos + 12u64 <= png.len() {
+        let len = read_u32_be(png, pos).to_u64()
+        if pos + 12u64 + len > png.len() { return .None }
+        let same = true
+        let i = 0u64
+        while i < 4 {
+            if png[pos + 4u64 + i] != target[i] {
+                same = false
+                break
+            }
+            i += 1
+        }
+        if same {
+            return .Some((pos + 8u64, len))
+        }
+        pos = pos + 12u64 + len
+    }
+    .None
+}
+
+pub fn png_width(png: [u8]) -> Option<u32> {
+    match find_chunk(png, "IHDR") {
+        .Some((off, _)) => .Some(read_u32_be(png, off)),
+        .None => .None,
+    }
+}

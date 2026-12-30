@@ -1,0 +1,17 @@
+/// `macos_ffi`: thin Objective-C / AppKit / Carbon bridge for Pluck.
+/// All raw FFI pointers and `extern service` declarations stay inside this package.
+Package {
+    name: "macos_ffi"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+    ffi: Ffi {
+        symbols: ["pluck_*"]
+        macos: Link {
+            c_sources: ["native/macos_bridge.m"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c11", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-deprecated-declarations"]
+            frameworks: ["Cocoa", "Carbon", "CoreGraphics", "ScreenCaptureKit", "UniformTypeIdentifiers", "QuartzCore", "ImageIO"]
+        }
+    }
+}

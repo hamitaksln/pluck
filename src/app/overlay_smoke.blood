@@ -1,0 +1,543 @@
+/// Interactive overlay smoke test (`PLUCK_OVERLAY_SMOKE=1`) using the real AppKit window
+/// and synthetic input events. Verifies capture UI interaction, tools, undo/redo, and copy.
+namespace pluck.overlay_smoke
+
+fn report(label: str, ok: bool) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: $label = $ok")
+}
+
+fn drain(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    let more = true
+    while more {
+        match macos_ffi.poll_event() {
+            .Some(ev) => {
+                if ev.kind >= 20 && ev.kind <= 25 {
+                    pluck.overlay.handle_event(mut state, ev)
+                }
+            }
+            .None => {
+                more = false
+            }
+        }
+    }
+    if state.capture.active && state.capture.dirty {
+        pluck.overlay.present(mut state)
+    }
+}
+
+fn pointer(mut state: pluck.state.State, kind: i32, x: f64, y: f64, dx: f64, dy: f64)
+    needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio }
+{
+    macos_ffi.debug_push_pointer(kind, 0, 1, 0, x, y, dx, dy)
+    macos_ffi.pump(15)
+    drain(mut state)
+}
+
+fn real_mouse(mut state: pluck.state.State, kind: i32, x: f64, y: f64, mods: u32)
+    needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio }
+{
+    macos_ffi.debug_post_mouse(kind, x, y, mods)
+    macos_ffi.pump(15)
+    drain(mut state)
+}
+
+fn real_key(mut state: pluck.state.State, key_code: u32, chars: str, mods: u32)
+    needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio }
+{
+    macos_ffi.debug_post_key(key_code, chars, mods)
+    macos_ffi.pump(15)
+    drain(mut state)
+}
+
+fn key(mut state: pluck.state.State, key_code: i64, mods: i64, text: str)
+    needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio }
+{
+    macos_ffi.debug_push_text_key(key_code, mods, text)
+    macos_ffi.pump(15)
+    drain(mut state)
+}
+
+fn open_synthetic(mut state: pluck.state.State, full_mode: bool) -> bool needs { macos_ffi.Bridge } {
+    let font = state.font.clone()
+    state.capture = pluck.preview.synthetic_session(font)
+    state.capture.active = true
+    state.capture.full_mode = full_mode
+    if full_mode {
+        state.capture.selection = state.capture.bounds()
+        state.capture.has_selection = true
+        state.mode = pluck.state.Mode.Editing
+    } else {
+        state.capture.selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+        state.capture.has_selection = false
+        state.mode = pluck.state.Mode.Selecting
+    }
+    let now = macos_ffi.now_ms()
+    pluck.overlay_draw.draw_overlay(mut state.capture, state.font, now)
+    let rc = macos_ffi.overlay_open(
+        state.capture.frame.pixels.view_of(),
+        state.capture.pixel_w,
+        state.capture.pixel_h,
+        state.capture.scale,
+        full_mode,
+    )
+    macos_ffi.overlay_set_cursor(state.capture.cursor)
+    state.capture.dirty = false
+    rc == 0
+}
+
+pub fn run(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    macos_ffi.pump(20)
+
+    // ---- Selected Area flow ----
+    report("overlay opens (selected mode)", open_synthetic(mut state, false))
+    macos_ffi.pump(20)
+    report("overlay window visible", macos_ffi.debug_overlay_visible())
+    report("overlay window becomes key", macos_ffi.debug_overlay_is_key())
+    report("overlay can become key", macos_ffi.debug_overlay_can_become_key())
+    report("overlay first responder is view", macos_ffi.debug_overlay_first_responder_is_view())
+
+    // Drag a selection from (180,140) to (520,380): 340x240 logical, through real NSEvents.
+    real_mouse(mut state, 0, 180.0, 140.0, 0u32)
+    real_mouse(mut state, 1, 350.0, 260.0, 0u32)
+    real_mouse(mut state, 1, 520.0, 380.0, 0u32)
+    real_mouse(mut state, 2, 520.0, 380.0, 0u32)
+    report("selection committed", state.capture.has_selection)
+    report("selection size 340x240", std.f64.abs(state.capture.selection.w - 340.0) < 0.01 && std.f64.abs(state.capture.selection.h - 240.0) < 0.01)
+    report("mode editing", state.mode == pluck.state.Mode.Editing)
+
+    // Drag the SE resize handle outward by (40, 30): selection grows to 380x270.
+    let handles = pluck.geometry.handle_positions(state.capture.selection)
+    let se = handles[pluck.geometry.HANDLE_SE.to_u64()]
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, se.x, se.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, se.x + 40.0, se.y + 30.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, se.x + 40.0, se.y + 30.0, 0.0, 0.0)
+    report("SE handle resizes selection to 380x270", std.f64.abs(state.capture.selection.w - 380.0) < 0.01 && std.f64.abs(state.capture.selection.h - 270.0) < 0.01)
+
+    // Click Pen tool (annotation button index 0).
+    let b0 = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 0).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, b0.x, b0.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, b0.x, b0.y, 0.0, 0.0)
+    report("pen tool active", state.capture.tool == .Pen)
+
+    // Draw a stroke inside the selection.
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 240.0, 220.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 300.0, 260.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 360.0, 230.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 360.0, 230.0, 0.0, 0.0)
+    report("pen stroke committed", state.capture.history.len() == 1)
+
+    // Undo / redo with keyboard shortcuts.
+    key(mut state, 6, 8, "")      // Cmd+Z
+    report("undo via Cmd+Z", state.capture.history.len() == 0)
+    key(mut state, 6, 9, "")      // Cmd+Shift+Z
+    report("redo via Cmd+Shift+Z", state.capture.history.len() == 1)
+
+    // Arrow tool (index 2) with Shift constraint and drag.
+    let b2 = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 2).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, b2.x, b2.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, b2.x, b2.y, 0.0, 0.0)
+    report("arrow tool active", state.capture.tool == .Arrow)
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DOWN, 0, 1, 1, 250.0, 340.0, 0.0, 0.0)
+    macos_ffi.pump(10); drain(mut state)
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DRAG, 0, 1, 1, 420.0, 300.0, 0.0, 0.0)
+    macos_ffi.pump(10); drain(mut state)
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_UP, 0, 1, 1, 420.0, 300.0, 0.0, 0.0)
+    macos_ffi.pump(10); drain(mut state)
+    report("arrow committed", state.capture.history.len() == 2)
+
+    // Scroll wheel changes width for active tool.
+    let w_before = state.capture.stroke_width
+    pointer(mut state, macos_ffi.EV_OVERLAY_SCROLL, 400.0, 300.0, 0.0, 2.0)
+    report("scroll adjusts stroke width", state.capture.stroke_width > w_before)
+    report("hint pill shown", state.capture.hint_active && state.capture.hint_text.len() > 0)
+
+    // Text tool (index 5): click inside selection, type, Return.
+    let b5 = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 5).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, b5.x, b5.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, b5.x, b5.y, 0.0, 0.0)
+    report("text tool active", state.capture.tool == .Text)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 300.0, 300.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 300.0, 300.0, 0.0, 0.0)
+    report("text editor active", state.capture.text_active)
+    macos_ffi.debug_post_key(4u32, "H", 0u32)
+    macos_ffi.pump(20)
+    drain(mut state)
+    report("text typed via real NSEvent keyDown", state.capture.text_buf == "H")
+    key(mut state, 34, 0, "i")
+    report("text typed", state.capture.text_buf == "Hi")
+    key(mut state, 51, 0, "")
+    report("backspace deletes char", state.capture.text_buf == "H")
+    key(mut state, 36, 0, "")
+    report("return commits text", !state.capture.text_active && state.capture.history.len() == 3)
+
+    // Color picker: open palette and choose green (index 3).
+    let bc = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 6).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, bc.x, bc.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, bc.x, bc.y, 0.0, 0.0)
+    report("palette opened", state.capture.palette_open)
+    let sw = pluck.layout.swatch_rect(pluck.layout.palette_rect(state.capture.selection, state.capture.bounds()), 3).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, sw.x, sw.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, sw.x, sw.y, 0.0, 0.0)
+    report("color chosen = green", state.capture.color_index == 3 && !state.capture.palette_open)
+
+    // Copy via a real Cmd+C NSEvent: flattens, encodes PNG, writes pasteboard, closes overlay.
+    real_key(mut state, 8u32, "c", 8u32)
+    report("copy via real Cmd+C closes overlay", !state.capture.active && !macos_ffi.debug_overlay_visible())
+    report("clipboard contains PNG", macos_ffi.debug_clipboard_has_png())
+    let wrote = macos_ffi.debug_write_clipboard_png("/tmp/pluck_preview/clipboard.png")
+    report("clipboard PNG saved for inspection", wrote == 0)
+
+    // ---- Full Area flow + Esc cancel ----
+    report("overlay opens (full mode)", open_synthetic(mut state, true))
+    macos_ffi.pump(20)
+    report("full selection is display bounds", state.capture.has_selection && state.capture.is_full_selection())
+    real_key(mut state, 53u32, "", 0u32)
+    report("Esc via real NSEvent closes overlay", !state.capture.active && !macos_ffi.debug_overlay_visible())
+
+    // ---- Cmd+A select-all in selected mode ----
+    report("overlay opens (selected again)", open_synthetic(mut state, false))
+    macos_ffi.pump(20)
+    real_key(mut state, 0u32, "a", 8u32)
+    report("Cmd+A selects full display", state.capture.has_selection && state.capture.is_full_selection())
+    let hs = state.capture.handle_positions()
+    let nw = hs[pluck.geometry.HANDLE_NW.to_u64()]
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, nw.x, nw.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 100.0, 100.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 100.0, 100.0, 0.0, 0.0)
+    report("full-selection handle resizes inward", std.f64.abs(state.capture.selection.x - 100.0) < 0.01 && std.f64.abs(state.capture.selection.y - 100.0) < 0.01 && std.f64.abs(state.capture.selection.w - 800.0) < 0.01 && std.f64.abs(state.capture.selection.h - 480.0) < 0.01)
+    real_key(mut state, 8u32, "c", 2u32) // Ctrl+C alias
+    report("Ctrl+C alias copies and closes overlay", !state.capture.active && macos_ffi.debug_clipboard_has_png())
+    // ---- Event-burst coalescing: 122 queued drag events must render one frame ----
+    report("overlay opens for burst", open_synthetic(mut state, false))
+    macos_ffi.pump(20)
+    drain(mut state)
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DOWN, 0, 1, 0, 180.0, 140.0, 0.0, 0.0)
+    let bi = 1u64
+    let bx = 180.0
+    let by = 140.0
+    while bi <= 120 {
+        bx = 180.0 + bi.to_f64() * 2.5
+        by = 140.0 + bi.to_f64() * 1.8
+        macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DRAG, 0, 1, 0, bx, by, 0.0, 0.0)
+        bi += 1
+    }
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_UP, 0, 1, 0, bx, by, 0.0, 0.0)
+    let bt0 = std.perf.now_ns()
+    pluck.overlay.loop_step(mut state)
+    let bt1 = std.perf.now_ns()
+    let burst_ms = (bt1 - bt0).to_f64() / 1000000.0
+    report("burst selection committed", state.capture.has_selection)
+    report("burst used final drag point", std.f64.abs(state.capture.selection.x + state.capture.selection.w - bx) < 0.01 && std.f64.abs(state.capture.selection.y + state.capture.selection.h - by) < 0.01)
+    report("burst rendered one coalesced frame", !state.capture.dirty)
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: burst 122 events + 1 frame in ${burst_ms}ms")
+    pluck.overlay.close_capture(mut state)
+    report("burst overlay closed", !state.capture.active && !macos_ffi.debug_overlay_visible())
+
+    state.running = false
+}
+
+/// Probes display info, screen-recording permission, and a real ScreenCaptureKit capture.
+pub fn probe() needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    match macos_ffi.active_display_info() {
+        .Some(info) => {
+            std.sys.Stdio.eprintln("pluck-capture-probe: display ${info.display_id} logical=${info.logical_width}x${info.logical_height} pixel=${info.pixel_width}x${info.pixel_height} scale=${info.scale}")
+        }
+        .None => {
+            std.sys.Stdio.eprintln("pluck-capture-probe: no active display info")
+            return
+        }
+    }
+    let status = macos_ffi.permission_status()
+    report("screen recording permission granted", status)
+    if !status {
+        std.sys.Stdio.eprintln("pluck-capture-probe: permission not granted in this environment; skipping capture")
+        return
+    }
+    match macos_ffi.active_display_info() {
+        .Some(info) => {
+            let pw = info.pixel_width.to_u32()
+            let ph = info.pixel_height.to_u32()
+            let n = pw.to_u64() * ph.to_u64() * 4u64
+            let buf = Vec.filled<u8>(n, 0u8)
+            let rc = macos_ffi.capture_active(mut buf.slice_mut(0, n))
+            report("capture_active succeeded", rc == 0)
+            if rc != 0 {
+                std.sys.Stdio.eprintln("pluck-capture-probe: capture code $rc")
+                return
+            }
+            let nonblack = 0u64
+            let varied = false
+            let i = 0u64
+            while i < n {
+                if buf[i] > 0 { nonblack += 1 }
+                i += 1
+            }
+            report("captured pixels non-zero", nonblack > 10000)
+            let _ = varied
+            // Count distinct first-channel values to ensure it is not a flat/blank frame.
+            let seen = std.Set.new<u8>()
+            let j = 0u64
+            while j < n {
+                let _ = seen.insert(buf[j])
+                j += 4096u64
+            }
+            report("captured frame has varied content", seen.len() > 4)
+            let png = pluck.image.encode.encode_png(pw, ph, buf.view_of())
+            if png.len() > 0 {
+                let wrote = try { std.sys.Fs.write("/tmp/pluck_capture_probe.png", png)?; true } catch { _ => false }
+                let _ = wrote
+                std.sys.Stdio.eprintln("pluck-capture-probe: saved /tmp/pluck_capture_probe.png (${png.len()} bytes)")
+            }
+        }
+        .None => {}
+    }
+}
+
+fn snapshot_screen(state: pluck.state.State, path: str) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    let pw = state.capture.pixel_w
+    let ph = state.capture.pixel_h
+    let n = pw.to_u64() * ph.to_u64() * 4u64
+    let snap = Vec.filled<u8>(n, 0u8)
+    let rc = macos_ffi.capture_active(mut snap.slice_mut(0, n))
+    if rc != 0 {
+        report("screen snapshot failed", false)
+        return
+    }
+    let png = pluck.image.encode.encode_png(pw, ph, snap.view_of())
+    let ok = try { std.sys.Fs.write(path, png)?; true } catch { _ => false }
+    report("saved screen snapshot", ok && png.len() > 0)
+}
+
+fn time_frame(mut state: pluck.state.State, label: str) needs { macos_ffi.Bridge, std.sys.Stdio } {
+    let t0 = std.perf.now_ns()
+    pluck.overlay_draw.draw_overlay(mut state.capture, state.font, macos_ffi.now_ms())
+    let t1 = std.perf.now_ns()
+    let _ = macos_ffi.overlay_present(
+        state.capture.frame.pixels.view_of(),
+        state.capture.pixel_w,
+        state.capture.pixel_h,
+    )
+    let t2 = std.perf.now_ns()
+    let draw_ms = (t1 - t0).to_f64() / 1000000.0
+    let present_ms = (t2 - t1).to_f64() / 1000000.0
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: timing $label draw=${draw_ms}ms present=${present_ms}ms")
+    state.capture.dirty = false
+}
+
+pub fn snapshot_full_screen(path: str) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    match macos_ffi.active_display_info() {
+        .Some(info) => {
+            let pw = info.pixel_width.to_u32()
+            let ph = info.pixel_height.to_u32()
+            let n = pw.to_u64() * ph.to_u64() * 4u64
+            let buf = Vec.filled<u8>(n, 0u8)
+            let rc = macos_ffi.capture_active(mut buf.slice_mut(0, n))
+            if rc != 0 {
+                std.sys.Stdio.eprintln("pluck-overlay-smoke: snapshot capture failed ($rc)")
+                return
+            }
+            let png = pluck.image.encode.encode_png(pw, ph, buf.view_of())
+            let ok = try { std.sys.Fs.write(path, png)?; true } catch { _ => false }
+            report("saved full screen snapshot", ok && png.len() > 0)
+        }
+        .None => {}
+    }
+}
+
+pub fn run_real(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    // Let the startup background prefetch of ScreenCaptureKit shareable content finish.
+    macos_ffi.pump(400)
+    report("screen recording permission", macos_ffi.permission_status())
+    if !macos_ffi.permission_status() {
+        std.sys.Stdio.eprintln("pluck-overlay-smoke: permission not granted; skipping real capture")
+        state.running = false
+        return
+    }
+
+    let t0 = std.perf.now_ns()
+    pluck.overlay.start_capture(mut state, false)
+    let t1 = std.perf.now_ns()
+    let start_ms = (t1 - t0).to_f64() / 1000000.0
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: start_capture took ${start_ms}ms")
+    report("real capture active", state.capture.active)
+    report("real overlay visible", macos_ffi.debug_overlay_visible())
+    if !state.capture.active {
+        state.running = false
+        return
+    }
+    macos_ffi.pump(60)
+    time_frame(mut state, "selecting-idle")
+    snapshot_screen(state, "/tmp/pluck_preview/real_01_selecting.png")
+
+    // Drag a selection in logical points.
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 700.0, 320.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1100.0, 600.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1500.0, 900.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 1500.0, 900.0, 0.0, 0.0)
+    report("real selection committed", state.capture.has_selection)
+    report("real selection 800x580", std.f64.abs(state.capture.selection.w - 800.0) < 0.01 && std.f64.abs(state.capture.selection.h - 580.0) < 0.01)
+
+    // Choose Pen and draw a squiggle inside the selection.
+    let b0 = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 0).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, b0.x, b0.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, b0.x, b0.y, 0.0, 0.0)
+    report("real pen active", state.capture.tool == .Pen)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 800.0, 450.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 900.0, 520.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1000.0, 460.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1100.0, 540.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1200.0, 480.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 1200.0, 480.0, 0.0, 0.0)
+    report("real pen stroke committed", state.capture.history.len() == 1)
+
+    // Arrow tool with shift snap.
+    let b2 = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 2).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, b2.x, b2.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, b2.x, b2.y, 0.0, 0.0)
+    report("real arrow active", state.capture.tool == .Arrow)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 900.0, 700.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DRAG, 1300.0, 760.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 1300.0, 760.0, 0.0, 0.0)
+    report("real arrow committed", state.capture.history.len() == 2)
+
+    // Text tool, type "Pluck", commit.
+    let b5 = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 5).center()
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, b5.x, b5.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, b5.x, b5.y, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_DOWN, 950.0, 600.0, 0.0, 0.0)
+    pointer(mut state, macos_ffi.EV_OVERLAY_MOUSE_UP, 950.0, 600.0, 0.0, 0.0)
+    key(mut state, 35, 0, "P")
+    key(mut state, 37, 0, "l")
+    key(mut state, 32, 0, "u")
+    key(mut state, 8, 0, "c")
+    key(mut state, 40, 0, "k")
+    key(mut state, 36, 0, "")
+    report("real text committed", state.capture.history.len() == 3)
+
+    // Frame timing with full chrome.
+    time_frame(mut state, "editing-with-annotations")
+    snapshot_screen(state, "/tmp/pluck_preview/real_02_editing.png")
+
+    // Copy via Cmd+C.
+    key(mut state, 8, 8, "")
+    report("real copy closes overlay", !state.capture.active && !macos_ffi.debug_overlay_visible())
+    report("real clipboard has PNG", macos_ffi.debug_clipboard_has_png())
+    let w = macos_ffi.debug_write_clipboard_png("/tmp/pluck_preview/real_clipboard.png")
+    report("real clipboard PNG saved", w == 0)
+
+    // Full Area mode with the real screenshot.
+    let f0 = std.perf.now_ns()
+    pluck.overlay.start_capture(mut state, true)
+    let f1 = std.perf.now_ns()
+    let full_ms = (f1 - f0).to_f64() / 1000000.0
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: full start_capture took ${full_ms}ms")
+    macos_ffi.pump(60)
+    report("real full-area active", state.capture.active && state.capture.is_full_selection())
+    if state.capture.active {
+        time_frame(mut state, "full-area")
+        snapshot_screen(state, "/tmp/pluck_preview/real_03_full_area.png")
+        key(mut state, 53, 0, "")
+        report("real full-area Esc closes", !state.capture.active)
+    }
+
+    // ---- Event-burst coalescing: 122 queued drag events must render one frame ----
+    report("overlay opens for burst", open_synthetic(mut state, false))
+    macos_ffi.pump(20)
+    drain(mut state)
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DOWN, 0, 1, 0, 180.0, 140.0, 0.0, 0.0)
+    let bi = 1u64
+    let bx = 180.0
+    let by = 140.0
+    while bi <= 120 {
+        bx = 180.0 + bi.to_f64() * 2.5
+        by = 140.0 + bi.to_f64() * 1.8
+        macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_DRAG, 0, 1, 0, bx, by, 0.0, 0.0)
+        bi += 1
+    }
+    macos_ffi.debug_push_pointer(macos_ffi.EV_OVERLAY_MOUSE_UP, 0, 1, 0, bx, by, 0.0, 0.0)
+    let bt0 = std.perf.now_ns()
+    pluck.overlay.loop_step(mut state)
+    let bt1 = std.perf.now_ns()
+    let burst_ms = (bt1 - bt0).to_f64() / 1000000.0
+    report("burst selection committed", state.capture.has_selection)
+    report("burst used final drag point", std.f64.abs(state.capture.selection.x + state.capture.selection.w - bx) < 0.01 && std.f64.abs(state.capture.selection.y + state.capture.selection.h - by) < 0.01)
+    report("burst rendered one coalesced frame", !state.capture.dirty)
+    std.sys.Stdio.eprintln("pluck-overlay-smoke: burst 122 events + 1 frame in ${burst_ms}ms")
+    pluck.overlay.close_capture(mut state)
+    report("burst overlay closed", !state.capture.active && !macos_ffi.debug_overlay_visible())
+
+    state.running = false
+}
+
+/// Measures per-frame cost of a selection drag and a pen drag on the real active display.
+pub fn perf_probe(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Stdio, std.sys.Env } {
+    macos_ffi.pump(400)
+    pluck.overlay.start_capture(mut state, false)
+    macos_ffi.pump(60)
+    if !state.capture.active {
+        std.sys.Stdio.eprintln("pluck-overlay-smoke: perf probe could not capture")
+        return
+    }
+    let pw = state.capture.pixel_w
+    let ph = state.capture.pixel_h
+    std.sys.Stdio.eprintln("pluck-perf: session ${pw}x${ph}")
+
+    // Selection drag: 24 consecutive drag updates.
+    state.capture.on_mouse_down(pluck.geometry.Point.new(400.0, 250.0), 0, 0)
+    let sum_draw = 0.0
+    let sum_present = 0.0
+    let max_frame = 0.0
+    let i = 0u64
+    while i < 24 {
+        let x = 400.0 + i.to_f64() * 40.0
+        let y = 250.0 + i.to_f64() * 24.0
+        state.capture.on_mouse_drag(pluck.geometry.Point.new(x, y), 0)
+        let t0 = std.perf.now_ns()
+        pluck.overlay_draw.draw_overlay(mut state.capture, state.font, macos_ffi.now_ms())
+        let t1 = std.perf.now_ns()
+        let _ = macos_ffi.overlay_present(state.capture.frame.pixels.view_of(), state.capture.pixel_w, state.capture.pixel_h)
+        let t2 = std.perf.now_ns()
+        let d = (t1 - t0).to_f64() / 1000000.0
+        let pr = (t2 - t1).to_f64() / 1000000.0
+        sum_draw += d
+        sum_present += pr
+        if d + pr > max_frame { max_frame = d + pr }
+        i += 1
+    }
+    let avg_draw = sum_draw / 24.0
+    let avg_present = sum_present / 24.0
+    std.sys.Stdio.eprintln("pluck-perf: selection-drag avg draw=${avg_draw}ms present=${avg_present}ms max=${max_frame}ms")
+    // Commit selection (mouse up at last point).
+    state.capture.on_mouse_up(pluck.geometry.Point.new(400.0 + 23.0 * 40.0, 250.0 + 23.0 * 24.0), 0)
+
+    // Pen drag: 24 consecutive drag updates inside the selection.
+    let pb = pluck.layout.annotation_button_rect(state.capture.selection, state.capture.bounds(), 0).center()
+    state.capture.on_mouse_down(pb, 0, 0)
+    state.capture.on_mouse_up(pb, 0)
+    state.capture.on_mouse_down(pluck.geometry.Point.new(500.0, 350.0), 0, 0)
+    let psum_draw = 0.0
+    let psum_present = 0.0
+    let pmax_frame = 0.0
+    let j = 0u64
+    while j < 24 {
+        let x = 500.0 + j.to_f64() * 14.0
+        let y = 350.0 + std.f64.sin(j.to_f64() * 0.6) * 40.0
+        state.capture.on_mouse_drag(pluck.geometry.Point.new(x, y), 0)
+        let t0 = std.perf.now_ns()
+        pluck.overlay_draw.draw_overlay(mut state.capture, state.font, macos_ffi.now_ms())
+        let t1 = std.perf.now_ns()
+        let _ = macos_ffi.overlay_present(state.capture.frame.pixels.view_of(), state.capture.pixel_w, state.capture.pixel_h)
+        let t2 = std.perf.now_ns()
+        let d = (t1 - t0).to_f64() / 1000000.0
+        let pr = (t2 - t1).to_f64() / 1000000.0
+        psum_draw += d
+        psum_present += pr
+        if d + pr > pmax_frame { pmax_frame = d + pr }
+        j += 1
+    }
+    let pavg_draw = psum_draw / 24.0
+    let pavg_present = psum_present / 24.0
+    std.sys.Stdio.eprintln("pluck-perf: pen-drag avg draw=${pavg_draw}ms present=${pavg_present}ms max=${pmax_frame}ms")
+    state.capture.on_mouse_up(pluck.geometry.Point.new(500.0 + 23.0 * 14.0, 350.0), 0)
+    pluck.overlay.close_capture(mut state)
+}

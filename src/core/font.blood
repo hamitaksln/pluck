@@ -1,0 +1,78 @@
+/// Embedded bitmap font (printable ASCII, anti-aliased alpha atlas).
+namespace pluck.font
+
+pub struct Font {
+    pub data: Vec<u8>,
+    pub advances: [f64; 96],
+    pub widths: [u32; 96],
+    pub offsets: [u32; 96],
+    pub line_height: u32,
+    pub ascent: u32,
+    pub base_size: f64,
+}
+
+pub fn Font.load() -> Font {
+    let encoded = std.bytes.of_str(pluck.font_data.FONT_ALPHA_B64)
+    let decoded = try {
+        std.enc.base64_decode_vec(encoded, std.enc.Base64.Standard)?
+    } catch {
+        _ => Vec.new<u8>(),
+    }
+    Font {
+        data: decoded,
+        advances: pluck.font_data.FONT_ADVANCES,
+        widths: pluck.font_data.FONT_WIDTHS,
+        offsets: pluck.font_data.FONT_OFFSETS,
+        line_height: pluck.font_data.FONT_LINE_HEIGHT,
+        ascent: pluck.font_data.FONT_ASCENT,
+        base_size: pluck.font_data.FONT_BASE_SIZE,
+    }
+}
+
+pub fn Font.is_loaded(f: Font) -> bool {
+    f.data.len() > 1000
+}
+
+/// Glyph index for an ASCII code point, falling back to '?' for unsupported code points.
+pub fn Font.glyph_index(f: Font, code: u32) -> u64 {
+    let _ = f
+    if code == 215 {
+        95 // '×'
+    } else if code >= 32 && code <= 126 {
+        (code - 32).to_u64()
+    } else {
+        31 // '?' (63 - 32)
+    }
+}
+
+/// Scale from the base atlas em size to target device pixels.
+pub fn Font.scale_for(f: Font, font_px: f64) -> f64 {
+    if font_px <= 0.0 { return 0.0 }
+    font_px / f.base_size
+}
+
+pub fn Font.line_height_px(f: Font, font_px: f64) -> f64 {
+    f.line_height.to_f64() * f.scale_for(font_px)
+}
+
+pub fn Font.ascent_px(f: Font, font_px: f64) -> f64 {
+    f.ascent.to_f64() * f.scale_for(font_px)
+}
+
+/// Width of `text` in device pixels at the given em pixel size.
+pub fn Font.measure_px(f: Font, text: str, font_px: f64) -> f64 {
+    let k = f.scale_for(font_px)
+    let total = 0.0
+    for ch in text.chars() {
+        let code: u32 = ch
+        let idx = f.glyph_index(code)
+        total += f.advances[idx] * k
+    }
+    total
+}
+
+/// Width of `text` in logical points for a font size in points at `scale`.
+pub fn Font.measure_logical(f: Font, text: str, font_size: f64, scale: f64) -> f64 {
+    let px = f.measure_px(text, font_size * scale)
+    if scale <= 0.0 { 0.0 } else { px / scale }
+}

@@ -1,0 +1,322 @@
+/// Pure auto-positioning math for floating toolbars, palette, badge, and tooltip.
+namespace pluck.layout
+
+pub const BUTTON_SIZE: f64 = 32.0;
+pub const BUTTON_GAP: f64 = 4.0;
+pub const CARD_PADDING: f64 = 6.0;
+pub const SCREEN_MARGIN: f64 = 4.0;
+pub const TOOLBAR_GAP: f64 = 8.0;
+
+pub const ANNOTATION_BUTTON_COUNT: u64 = 8;
+pub const ACTION_BUTTON_COUNT: u64 = 3;
+
+// Annotation toolbar button indices.
+pub const TOOL_PEN: u8 = 0;
+pub const TOOL_LINE: u8 = 1;
+pub const TOOL_ARROW: u8 = 2;
+pub const TOOL_RECT: u8 = 3;
+pub const TOOL_HIGHLIGHTER: u8 = 4;
+pub const TOOL_TEXT: u8 = 5;
+pub const TOOL_COLOR: u8 = 6;
+pub const TOOL_UNDO: u8 = 7;
+
+// Action toolbar button indices.
+pub const ACTION_COPY: u8 = 0;
+pub const ACTION_SAVE: u8 = 1;
+pub const ACTION_CLOSE: u8 = 2;
+
+@derive(Copy)
+pub enum ToolbarHit {
+    None,
+    AnnotationButton(u8),
+    ActionButton(u8),
+}
+
+@derive(Copy)
+pub struct Size {
+    pub w: f64,
+    pub h: f64,
+}
+
+pub fn annotation_toolbar_size() -> Size {
+    Size {
+        w: BUTTON_SIZE + CARD_PADDING * 2.0,
+        h: BUTTON_SIZE * 8.0 + BUTTON_GAP * 7.0 + CARD_PADDING * 2.0,
+    }
+}
+
+pub fn action_toolbar_size() -> Size {
+    Size {
+        w: BUTTON_SIZE * 3.0 + BUTTON_GAP * 2.0 + CARD_PADDING * 2.0,
+        h: BUTTON_SIZE + CARD_PADDING * 2.0,
+    }
+}
+
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if hi < lo { return lo }
+    std.f64.clamp(x, lo, hi)
+}
+
+fn clamp_rect(r: pluck.geometry.Rect, display: pluck.geometry.Rect) -> pluck.geometry.Rect {
+    let x = clamp_f64(r.x, display.x + SCREEN_MARGIN, display.x + display.w - SCREEN_MARGIN - r.w)
+    let y = clamp_f64(r.y, display.y + SCREEN_MARGIN, display.y + display.h - SCREEN_MARGIN - r.h)
+    pluck.geometry.Rect { x, y, w: r.w, h: r.h }
+}
+
+/// Vertical annotation toolbar, preferring the right of the selection, flipping left,
+/// then docking inside the selection when neither side has room.
+pub fn annotation_toolbar_rect(selection: pluck.geometry.Rect, display: pluck.geometry.Rect) -> pluck.geometry.Rect {
+    let size = annotation_toolbar_size()
+    let right_x = selection.x + selection.w + TOOLBAR_GAP
+    let left_x = selection.x - TOOLBAR_GAP - size.w
+    let display_right = display.x + display.w - SCREEN_MARGIN - size.w
+    let display_left = display.x + SCREEN_MARGIN
+
+    let x = if right_x <= display_right {
+        right_x
+    } else if left_x >= display_left {
+        left_x
+    } else {
+        // Full-area / edge-to-edge selection: dock inside the right edge.
+        let inside = selection.x + selection.w - size.w - TOOLBAR_GAP
+        if inside >= display_left { inside } else { display_left }
+    }
+    let y = selection.y
+    clamp_rect(pluck.geometry.Rect { x, y, w: size.w, h: size.h }, display)
+}
+
+/// Horizontal action toolbar, preferring below the selection, then above, then
+/// docked inside the bottom-right corner (Full Area mode).
+pub fn action_toolbar_rect(selection: pluck.geometry.Rect, display: pluck.geometry.Rect) -> pluck.geometry.Rect {
+    let size = action_toolbar_size()
+    let display_bottom = display.y + display.h - SCREEN_MARGIN
+    let display_top = display.y + SCREEN_MARGIN
+    let x = selection.x + selection.w - size.w
+    let below_y = selection.y + selection.h + TOOLBAR_GAP
+    let above_y = selection.y - TOOLBAR_GAP - size.h
+
+    let y = if below_y + size.h <= display_bottom {
+        below_y
+    } else if above_y >= display_top {
+        above_y
+    } else {
+        // Dock inside the bottom-right of the selection.
+        let inside = selection.y + selection.h - size.h - TOOLBAR_GAP
+        if inside >= display_top { inside } else { display_top }
+    }
+    clamp_rect(pluck.geometry.Rect { x, y, w: size.w, h: size.h }, display)
+}
+
+pub fn toolbar_button_rect(toolbar: pluck.geometry.Rect, index: u64, vertical: bool) -> pluck.geometry.Rect {
+    let i = index.to_f64()
+    if vertical {
+        pluck.geometry.Rect {
+            x: toolbar.x + CARD_PADDING,
+            y: toolbar.y + CARD_PADDING + i * (BUTTON_SIZE + BUTTON_GAP),
+            w: BUTTON_SIZE,
+            h: BUTTON_SIZE,
+        }
+    } else {
+        pluck.geometry.Rect {
+            x: toolbar.x + CARD_PADDING + i * (BUTTON_SIZE + BUTTON_GAP),
+            y: toolbar.y + CARD_PADDING,
+            w: BUTTON_SIZE,
+            h: BUTTON_SIZE,
+        }
+    }
+}
+
+pub fn annotation_button_rect(selection: pluck.geometry.Rect, display: pluck.geometry.Rect, index: u64) -> pluck.geometry.Rect {
+    toolbar_button_rect(annotation_toolbar_rect(selection, display), index, true)
+}
+
+pub fn action_button_rect(selection: pluck.geometry.Rect, display: pluck.geometry.Rect, index: u64) -> pluck.geometry.Rect {
+    toolbar_button_rect(action_toolbar_rect(selection, display), index, false)
+}
+
+pub fn tool_button_index(tool: pluck.annotation.Tool) -> Option<u8> {
+    match tool {
+        .Pen => .Some(TOOL_PEN),
+        .Line => .Some(TOOL_LINE),
+        .Arrow => .Some(TOOL_ARROW),
+        .Rect => .Some(TOOL_RECT),
+        .Highlighter => .Some(TOOL_HIGHLIGHTER),
+        .Text => .Some(TOOL_TEXT),
+        .None => .None,
+    }
+}
+
+pub fn tool_for_button(index: u8) -> Option<pluck.annotation.Tool> {
+    match index {
+        0 => .Some(.Pen),
+        1 => .Some(.Line),
+        2 => .Some(.Arrow),
+        3 => .Some(.Rect),
+        4 => .Some(.Highlighter),
+        5 => .Some(.Text),
+        _ => .None,
+    }
+}
+
+pub fn hit_toolbar(selection: pluck.geometry.Rect, display: pluck.geometry.Rect, p: pluck.geometry.Point) -> ToolbarHit {
+    let ann = annotation_toolbar_rect(selection, display)
+    let i = 0u64
+    while i < ANNOTATION_BUTTON_COUNT {
+        let r = toolbar_button_rect(ann, i, true)
+        if r.contains_point(p) {
+            return .AnnotationButton(i.to_u8())
+        }
+        i += 1
+    }
+    let act = action_toolbar_rect(selection, display)
+    let j = 0u64
+    while j < ACTION_BUTTON_COUNT {
+        let r = toolbar_button_rect(act, j, false)
+        if r.contains_point(p) {
+            return .ActionButton(j.to_u8())
+        }
+        j += 1
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Color palette popover
+// ---------------------------------------------------------------------------
+
+pub const PALETTE_COLS: u64 = 3;
+pub const PALETTE_ROWS: u64 = 3;
+pub const SWATCH_SIZE: f64 = 24.0;
+pub const SWATCH_GAP: f64 = 6.0;
+pub const PALETTE_PADDING: f64 = 8.0;
+
+pub fn palette_size() -> Size {
+    Size {
+        w: SWATCH_SIZE * 3.0 + SWATCH_GAP * 2.0 + PALETTE_PADDING * 2.0,
+        h: SWATCH_SIZE * 3.0 + SWATCH_GAP * 2.0 + PALETTE_PADDING * 2.0,
+    }
+}
+
+/// Palette floats to the left of the annotation toolbar, aligned with the color button.
+pub fn palette_rect(selection: pluck.geometry.Rect, display: pluck.geometry.Rect) -> pluck.geometry.Rect {
+    let ann = annotation_toolbar_rect(selection, display)
+    let color_button = toolbar_button_rect(ann, TOOL_COLOR.to_u64(), true)
+    let size = palette_size()
+    let desired_y = color_button.y + color_button.h * 0.5 - size.h * 0.5
+    let left_x = ann.x - TOOLBAR_GAP - size.w
+    let right_x = ann.x + ann.w + TOOLBAR_GAP
+    let x = if left_x >= display.x + SCREEN_MARGIN {
+        left_x
+    } else if right_x + size.w <= display.x + display.w - SCREEN_MARGIN {
+        right_x
+    } else {
+        ann.x
+    }
+    clamp_rect(pluck.geometry.Rect { x, y: desired_y, w: size.w, h: size.h }, display)
+}
+
+pub fn swatch_rect(palette: pluck.geometry.Rect, index: u64) -> pluck.geometry.Rect {
+    let col = (index % PALETTE_COLS).to_f64()
+    let row = (index / PALETTE_COLS).to_f64()
+    pluck.geometry.Rect {
+        x: palette.x + PALETTE_PADDING + col * (SWATCH_SIZE + SWATCH_GAP),
+        y: palette.y + PALETTE_PADDING + row * (SWATCH_SIZE + SWATCH_GAP),
+        w: SWATCH_SIZE,
+        h: SWATCH_SIZE,
+    }
+}
+
+/// Returns the palette color index under `p`, if any.
+pub fn hit_palette(selection: pluck.geometry.Rect, display: pluck.geometry.Rect, p: pluck.geometry.Point) -> Option<u64> {
+    let pal = palette_rect(selection, display)
+    let i = 0u64
+    while i < pluck.annotation.PALETTE_COUNT {
+        if swatch_rect(pal, i).contains_point(p) {
+            return .Some(i)
+        }
+        i += 1
+    }
+    .None
+}
+
+// ---------------------------------------------------------------------------
+// Dimension badge
+// ---------------------------------------------------------------------------
+
+pub const BADGE_PAD_X: f64 = 8.0;
+pub const BADGE_PAD_Y: f64 = 5.0;
+pub const BADGE_GAP: f64 = 6.0;
+pub const BADGE_MIN_HEIGHT: f64 = 18.0;
+
+/// Floating `W × H` badge above the top-left corner; shifts inside if it would clip.
+pub fn badge_rect(
+    selection: pluck.geometry.Rect,
+    display: pluck.geometry.Rect,
+    text_width: f64,
+    text_height: f64,
+) -> pluck.geometry.Rect {
+    let w = text_width + BADGE_PAD_X * 2.0
+    let h = std.f64.max(text_height, BADGE_MIN_HEIGHT) + BADGE_PAD_Y * 2.0
+    let x = clamp_f64(selection.x, display.x + SCREEN_MARGIN, display.x + display.w - SCREEN_MARGIN - w)
+    let above_y = selection.y - h - BADGE_GAP
+    let y = if above_y >= display.y + SCREEN_MARGIN {
+        above_y
+    } else {
+        // Shift inside the selection along the top edge.
+        selection.y + BADGE_GAP
+    }
+    let clamped_y = clamp_f64(y, display.y + SCREEN_MARGIN, display.y + display.h - SCREEN_MARGIN - h)
+    pluck.geometry.Rect { x, y: clamped_y, w, h }
+}
+
+/// Small feedback pill (stroke width / zoom) near the selection's top-right corner.
+pub fn hint_pill_rect(
+    selection: pluck.geometry.Rect,
+    display: pluck.geometry.Rect,
+    text_width: f64,
+    text_height: f64,
+) -> pluck.geometry.Rect {
+    let w = text_width + BADGE_PAD_X * 2.0
+    let h = std.f64.max(text_height, BADGE_MIN_HEIGHT) + BADGE_PAD_Y * 2.0
+    let x = clamp_f64(
+        selection.x + selection.w - w,
+        display.x + SCREEN_MARGIN,
+        display.x + display.w - SCREEN_MARGIN - w,
+    )
+    let above_y = selection.y - h - BADGE_GAP
+    let y = if above_y >= display.y + SCREEN_MARGIN {
+        above_y
+    } else {
+        selection.y + BADGE_GAP
+    }
+    let clamped_y = clamp_f64(y, display.y + SCREEN_MARGIN, display.y + display.h - SCREEN_MARGIN - h)
+    pluck.geometry.Rect { x, y: clamped_y, w, h }
+}
+
+/// Tooltip card for a hovered button. For the vertical toolbar it sits to the left
+/// of the toolbar (or right if there is no room); for the action toolbar it sits above.
+pub fn tooltip_rect(
+    selection: pluck.geometry.Rect,
+    display: pluck.geometry.Rect,
+    annotation_button: bool,
+    button_index: u64,
+    text_width: f64,
+    text_height: f64,
+) -> pluck.geometry.Rect {
+    let w = text_width + BADGE_PAD_X * 2.0
+    let h = std.f64.max(text_height, BADGE_MIN_HEIGHT) + BADGE_PAD_Y * 2.0
+    let (x, y) = if annotation_button {
+        let bar = annotation_toolbar_rect(selection, display)
+        let btn = toolbar_button_rect(bar, button_index, true)
+        let left = bar.x - TOOLBAR_GAP - w
+        let x0 = if left >= display.x + SCREEN_MARGIN { left } else { bar.x + bar.w + TOOLBAR_GAP }
+        (x0, btn.y + btn.h * 0.5 - h * 0.5)
+    } else {
+        let bar = action_toolbar_rect(selection, display)
+        let btn = toolbar_button_rect(bar, button_index, false)
+        (btn.x + btn.w * 0.5 - w * 0.5, bar.y - TOOLBAR_GAP - h)
+    }
+    let x1 = clamp_f64(x, display.x + SCREEN_MARGIN, display.x + display.w - SCREEN_MARGIN - w)
+    let y1 = clamp_f64(y, display.y + SCREEN_MARGIN, display.y + display.h - SCREEN_MARGIN - h)
+    pluck.geometry.Rect { x: x1, y: y1, w, h }
+}

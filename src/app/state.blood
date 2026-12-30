@@ -1,0 +1,170 @@
+/// Pluck application state machine.
+namespace pluck.state
+
+@derive(Copy, Eq)
+pub enum Mode {
+    Idle,
+    Selecting,
+    Editing,
+    Saving,
+    Settings,
+}
+
+pub struct State {
+    pub mode: Mode,
+    pub config: pluck.config.Config,
+    pub config_path: str,
+    pub recording: u8,
+    pub settings_open: bool,
+    pub running: bool,
+    pub warning: str,
+    pub hotkey_status: i32,
+    pub capture: pluck.session.CaptureSession,
+    pub font: pluck.font.Font,
+}
+
+pub fn State.new(config: pluck.config.Config, move config_path: str) -> State {
+    State {
+        mode: Mode.Idle,
+        config,
+        config_path,
+        recording: 0,
+        settings_open: false,
+        running: true,
+        warning: "",
+        hotkey_status: 0,
+        capture: pluck.session.CaptureSession.empty(),
+        font: pluck.font.Font.load(),
+    }
+}
+
+/// Push the current config to the bridge (menu titles, recorder views, Carbon hotkeys).
+pub fn apply_shortcuts(state: State) -> i32 needs { macos_ffi.Bridge } {
+    let selected = state.config.selected
+    let full = state.config.full
+    macos_ffi.update_shortcuts(
+        selected.modifiers,
+        selected.key_code,
+        full.modifiers,
+        full.key_code,
+        pluck.config.shortcut_label(selected),
+        pluck.config.shortcut_label(full),
+    )
+}
+
+fn persist(state: State) -> Option<str> needs { std.sys.Fs } {
+    match (try pluck.config.save_to(state.config_path, state.config)) {
+        .Ok(_) => .None,
+        .Err(_) => .Some("Could not save settings to disk."),
+    }
+}
+
+fn set_warning(mut state: State, move message: str) needs { macos_ffi.Bridge } {
+    state.warning = message
+    macos_ffi.settings_set_warning(state.warning)
+}
+
+/// Apply a user action, updating state and calling the macOS bridge as needed.
+pub fn dispatch(mut state: State, action: pluck.actions.Action) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    match action {
+        .CaptureSelected => {
+            pluck.overlay.start_capture(mut state, false)
+        }
+        .CaptureFull => {
+            pluck.overlay.start_capture(mut state, true)
+        }
+        .OpenSettings => {
+            state.settings_open = true
+            state.mode = Mode.Settings
+            state.recording = 0
+            macos_ffi.settings_set_recording(0)
+            macos_ffi.settings_set_warning("")
+            if state.hotkey_status != 0 {
+                let msg = "A shortcut could not be registered globally."
+                set_warning(mut state, move msg)
+            }
+            macos_ffi.settings_show()
+        }
+        .SettingsRecordStart { slot } => {
+            state.recording = slot
+            macos_ffi.settings_set_warning("")
+            macos_ffi.settings_set_recording(slot)
+        }
+        .SettingsKey { slot, key_code, modifiers } => {
+            let candidate = pluck.config.Shortcut.new(modifiers, key_code)
+            match pluck.config.try_assign(state.config, slot, candidate) {
+                .Rejected(msg) => {
+                    state.recording = 0
+                    macos_ffi.settings_set_recording(0)
+                    let msg = msg
+                    set_warning(mut state, move msg)
+                }
+                .Updated(next) => {
+                    let previous = state.config
+                    state.config = next
+                    state.recording = 0
+                    macos_ffi.settings_set_recording(0)
+
+                    let status = apply_shortcuts(state)
+                    state.hotkey_status = status
+                    if status != 0 {
+                        // Roll back to the previous binding if macOS refused the new hotkey.
+                        state.config = previous
+                        state.hotkey_status = apply_shortcuts(state)
+                        let msg = "macOS could not register that shortcut (it may already be in use)."
+                        set_warning(mut state, move msg)
+                    } else {
+                        match persist(state) {
+                            .Some(msg) => set_warning(mut state, move msg),
+                            .None => {
+                                macos_ffi.settings_set_warning("")
+                                state.warning = ""
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .SettingsCancel { slot } => {
+            if state.recording == slot {
+                state.recording = 0
+                macos_ffi.settings_set_recording(0)
+            }
+            macos_ffi.settings_set_warning("")
+            state.warning = ""
+        }
+        .SettingsReset => {
+            state.config = pluck.config.Config.default()
+            state.recording = 0
+            macos_ffi.settings_set_recording(0)
+            let status = apply_shortcuts(state)
+            state.hotkey_status = status
+            let save_msg = persist(state)
+            if status != 0 {
+                let msg = "Reset to defaults, but macOS could not register a shortcut."
+                set_warning(mut state, move msg)
+            } else {
+                match save_msg {
+                    .Some(msg) => set_warning(mut state, move msg),
+                    .None => {
+                        macos_ffi.settings_set_warning("")
+                        state.warning = ""
+                    }
+                }
+            }
+        }
+        .SettingsClosed => {
+            state.settings_open = false
+            if state.mode == Mode.Settings { state.mode = Mode.Idle }
+            if state.recording != 0 {
+                state.recording = 0
+                macos_ffi.settings_set_recording(0)
+            }
+            macos_ffi.settings_set_warning("")
+            state.warning = ""
+        }
+        .Quit => {
+            state.running = false
+        }
+    }
+}

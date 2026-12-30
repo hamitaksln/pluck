@@ -1,0 +1,542 @@
+/// Pure RGBA software rasterizer: pixel blending, rounded UI shapes, anti-aliased
+/// strokes, arrows, rectangles, highlighter masks, and embedded-font text.
+namespace pluck.render
+
+pub struct Frame {
+    pub w: u32,
+    pub h: u32,
+    pub pixels: Vec<u8>,
+}
+
+@derive(Copy)
+pub struct Transform {
+    pub scale: f64,
+    pub origin_x: f64,
+    pub origin_y: f64,
+}
+
+pub fn Transform.new(scale: f64, origin_x: f64, origin_y: f64) -> Transform {
+    Transform { scale, origin_x, origin_y }
+}
+
+impl std.Default for Frame {
+    fn default() -> Frame {
+        Frame.new(0, 0)
+    }
+}
+
+pub fn Frame.new(w: u32, h: u32) -> Frame {
+    let n = w.to_u64() * h.to_u64() * 4u64
+    Frame { w, h, pixels: Vec.filled<u8>(n, 0u8) }
+}
+
+pub fn Frame.copy_from(mut f: Frame, src: [u8]) {
+    let n = f.w.to_u64() * f.h.to_u64() * 4u64
+    if src.len() < n { return }
+    let _ = std.slice.copy_bytes(mut f.pixels.slice_mut(0, n), src)
+}
+
+pub fn Frame.pixel_count(f: Frame) -> u64 {
+    f.w.to_u64() * f.h.to_u64()
+}
+
+fn clamp01(x: f64) -> f64 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if hi < lo { return lo }
+    std.f64.clamp(x, lo, hi)
+}
+
+fn blend_u8(dst: u8, src: u8, a: u32) -> u8 {
+    if a >= 255 { return src }
+    if a == 0 { return dst }
+    ((src.to_u32() * a + dst.to_u32() * (255u32 - a) + 127u32) / 255u32).to_u8()
+}
+
+/// Blend one pixel with straight RGBA color at coverage 0..1 (framebuffer alpha stays 255).
+pub fn Frame.blend_pixel(mut f: Frame, x: i64, y: i64, c: pluck.annotation.Rgba, coverage: f64) {
+    if coverage <= 0.0 { return }
+    if x < 0 || y < 0 { return }
+    let ux = x.to_u64()
+    let uy = y.to_u64()
+    if ux >= f.w.to_u64() || uy >= f.h.to_u64() { return }
+    let cov = clamp01(coverage)
+    let a_f = c.a.to_f64() * cov
+    if a_f <= 0.0 { return }
+    let a = std.f64.round(a_f).to_u32()
+    if a == 0 { return }
+    let idx = (uy * f.w.to_u64() + ux) * 4u64
+    if a >= 255 {
+        f.pixels[idx] = c.r
+        f.pixels[idx + 1] = c.g
+        f.pixels[idx + 2] = c.b
+        f.pixels[idx + 3] = 255
+    } else {
+        f.pixels[idx] = blend_u8(f.pixels[idx], c.r, a)
+        f.pixels[idx + 1] = blend_u8(f.pixels[idx + 1], c.g, a)
+        f.pixels[idx + 2] = blend_u8(f.pixels[idx + 2], c.b, a)
+        f.pixels[idx + 3] = 255
+    }
+}
+
+pub fn Frame.fill_all(mut f: Frame, c: pluck.annotation.Rgba) {
+    let n = f.w.to_u64() * f.h.to_u64()
+    let i = 0u64
+    while i < n {
+        let idx = i * 4u64
+        f.pixels[idx] = c.r
+        f.pixels[idx + 1] = c.g
+        f.pixels[idx + 2] = c.b
+        f.pixels[idx + 3] = 255
+        i += 1
+    }
+}
+
+/// Integer pixel rectangle fill, clipped to the frame.
+pub fn Frame.fill_rect_px(mut f: Frame, x: i64, y: i64, w: i64, h: i64, c: pluck.annotation.Rgba) {
+    if w <= 0 || h <= 0 { return }
+    let x0 = std.num.max(x, 0i64)
+    let y0 = std.num.max(y, 0i64)
+    let x1 = std.num.min(x + w, f.w.to_i64())
+    let y1 = std.num.min(y + h, f.h.to_i64())
+    if x0 >= x1 || y0 >= y1 { return }
+    let row = y0
+    while row < y1 {
+        let col = x0
+        while col < x1 {
+            f.blend_pixel(col, row, c, 1.0)
+            col += 1
+        }
+        row += 1
+    }
+}
+
+/// Coverage (0..1) of a rounded rectangle at pixel center (px, py).
+fn rounded_coverage(r: pluck.geometry.Rect, radius_in: f64, px: f64, py: f64) -> f64 {
+    let radius = clamp_f64(radius_in, 0.0, std.f64.min(r.w, r.h) * 0.5)
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let hx = r.w * 0.5 - radius
+    let hy = r.h * 0.5 - radius
+    let dx = std.f64.abs(px - cx) - hx
+    let dy = std.f64.abs(py - cy) - hy
+    let ox = std.f64.max(dx, 0.0)
+    let oy = std.f64.max(dy, 0.0)
+    let outside = std.f64.hypot(ox, oy)
+    let inside = std.f64.min(std.f64.max(dx, dy), 0.0)
+    let dist = outside + inside - radius
+    clamp01(0.5 - dist)
+}
+
+/// Anti-aliased rounded rectangle fill in pixel coordinates.
+pub fn Frame.fill_rounded(mut f: Frame, r: pluck.geometry.Rect, radius: f64, c: pluck.annotation.Rgba) {
+    if r.w <= 0.0 || r.h <= 0.0 || c.a == 0 { return }
+    let x0 = std.f64.floor(r.x - 1.0).to_i64()
+    let y0 = std.f64.floor(r.y - 1.0).to_i64()
+    let x1 = std.f64.ceil(r.x + r.w + 1.0).to_i64()
+    let y1 = std.f64.ceil(r.y + r.h + 1.0).to_i64()
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            let cov = rounded_coverage(r, radius, x.to_f64() + 0.5, y.to_f64() + 0.5)
+            if cov > 0.0 {
+                f.blend_pixel(x, y, c, cov)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+/// Soft drop shadow made of a few translucent rounded layers.
+pub fn Frame.fill_shadow(mut f: Frame, r: pluck.geometry.Rect, radius: f64, spread: f64, offset_y: f64, alpha: u8) {
+    let outer = pluck.geometry.Rect { x: r.x - spread, y: r.y - spread + offset_y, w: r.w + spread * 2.0, h: r.h + spread * 2.0 }
+    let c1 = pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: alpha }
+    let c2 = pluck.annotation.Rgba { r: 0, g: 0, b: 0, a: (alpha.to_u32() / 2u32).to_u8() }
+    let mid = pluck.geometry.Rect { x: r.x - spread * 0.5, y: r.y - spread * 0.5 + offset_y, w: r.w + spread, h: r.h + spread }
+    f.fill_rounded(outer, radius + spread, c2)
+    f.fill_rounded(mid, radius + spread * 0.5, c1)
+}
+
+fn dim_row(mut pixels: [u8], w: u64, y: i64, x0: i64, x1: i64) {
+    if x1 <= x0 { return }
+    let idx = (y.to_u64() * w + x0.to_u64()) * 4u64
+    let x = x0
+    while x < x1 {
+        pixels[idx] = ((pixels[idx].to_u32() * 140u32 + 127u32) / 255u32).to_u8()
+        pixels[idx + 1] = ((pixels[idx + 1].to_u32() * 140u32 + 127u32) / 255u32).to_u8()
+        pixels[idx + 2] = ((pixels[idx + 2].to_u32() * 140u32 + 127u32) / 255u32).to_u8()
+        idx += 4
+        x += 1
+    }
+}
+
+/// Dim everything outside `sel` (pixel rect) by 45% black. Keeps the selection cutout crisp.
+pub fn dim_outside_45_pixels(mut pixels: [u8], w: u32, h: u32, sel: pluck.geometry.PixelRect) {
+    let fw = w.to_i64()
+    let fh = h.to_i64()
+    let wu = w.to_u64()
+    let sx0 = std.num.clamp(sel.x, 0i64, fw)
+    let sy0 = std.num.clamp(sel.y, 0i64, fh)
+    let sx1 = std.num.clamp(sel.x + sel.w, 0i64, fw)
+    let sy1 = std.num.clamp(sel.y + sel.h, 0i64, fh)
+
+    if sx0 == 0 && sy0 == 0 && sx1 == fw && sy1 == fh {
+        return
+    }
+
+    let y = 0i64
+    while y < sy0 {
+        dim_row(mut pixels, wu, y, 0, fw)
+        y += 1
+    }
+    while y < sy1 {
+        if sx0 > 0 { dim_row(mut pixels, wu, y, 0, sx0) }
+        if sx1 < fw { dim_row(mut pixels, wu, y, sx1, fw) }
+        y += 1
+    }
+    while y < fh {
+        dim_row(mut pixels, wu, y, 0, fw)
+        y += 1
+    }
+}
+
+pub fn Frame.dim_outside_45(mut f: Frame, sel: pluck.geometry.PixelRect) {
+    let n = f.w.to_u64() * f.h.to_u64() * 4u64
+    dim_outside_45_pixels(mut f.pixels.slice_mut(0, n), f.w, f.h, sel)
+}
+
+// ---------------------------------------------------------------------------
+// Anti-aliased primitives
+// ---------------------------------------------------------------------------
+
+/// Distance from point (px,py) to segment (ax,ay)-(bx,by).
+fn dist_to_segment(ax: f64, ay: f64, bx: f64, by: f64, px: f64, py: f64) -> f64 {
+    let dx = bx - ax
+    let dy = by - ay
+    let len2 = dx * dx + dy * dy
+    if len2 <= 0.0000001 {
+        return std.f64.hypot(px - ax, py - ay)
+    }
+    let t = clamp_f64(((px - ax) * dx + (py - ay) * dy) / len2, 0.0, 1.0)
+    let cx = ax + dx * t
+    let cy = ay + dy * t
+    std.f64.hypot(px - cx, py - cy)
+}
+
+/// Draw a round-capped anti-aliased segment in pixel coordinates.
+pub fn Frame.draw_segment(mut f: Frame, a: pluck.geometry.Point, b: pluck.geometry.Point, width_px: f64, c: pluck.annotation.Rgba) {
+    if width_px <= 0.0 { return }
+    let half = width_px * 0.5
+    let pad = half + 1.5
+    let x0 = std.f64.floor(std.f64.min(a.x, b.x) - pad).to_i64()
+    let y0 = std.f64.floor(std.f64.min(a.y, b.y) - pad).to_i64()
+    let x1 = std.f64.ceil(std.f64.max(a.x, b.x) + pad).to_i64()
+    let y1 = std.f64.ceil(std.f64.max(a.y, b.y) + pad).to_i64()
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            let d = dist_to_segment(a.x, a.y, b.x, b.y, x.to_f64() + 0.5, y.to_f64() + 0.5)
+            let cov = clamp01(half + 0.5 - d)
+            if cov > 0.0 {
+                f.blend_pixel(x, y, c, cov)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn fill_triangle(mut f: Frame, p1: pluck.geometry.Point, p2: pluck.geometry.Point, p3: pluck.geometry.Point, c: pluck.annotation.Rgba) {
+    let area = (p2.x - p1.x) * (p3.y - p1.y) - (p2.y - p1.y) * (p3.x - p1.x)
+    if std.f64.abs(area) < 0.0001 { return }
+    let sign = if area > 0.0 { 1.0 } else { -1.0 }
+    let min_x = std.f64.min(p1.x, std.f64.min(p2.x, p3.x))
+    let max_x = std.f64.max(p1.x, std.f64.max(p2.x, p3.x))
+    let min_y = std.f64.min(p1.y, std.f64.min(p2.y, p3.y))
+    let max_y = std.f64.max(p1.y, std.f64.max(p2.y, p3.y))
+    let x0 = std.f64.floor(min_x - 1.0).to_i64()
+    let y0 = std.f64.floor(min_y - 1.0).to_i64()
+    let x1 = std.f64.ceil(max_x + 1.0).to_i64()
+    let y1 = std.f64.ceil(max_y + 1.0).to_i64()
+    let l12 = std.f64.hypot(p2.x - p1.x, p2.y - p1.y)
+    let l23 = std.f64.hypot(p3.x - p2.x, p3.y - p2.y)
+    let l31 = std.f64.hypot(p1.x - p3.x, p1.y - p3.y)
+    if l12 < 0.0001 || l23 < 0.0001 || l31 < 0.0001 { return }
+    let y = y0
+    while y < y1 {
+        let x = x0
+        while x < x1 {
+            let px = x.to_f64() + 0.5
+            let py = y.to_f64() + 0.5
+            let d1 = sign * ((p2.x - p1.x) * (py - p1.y) - (p2.y - p1.y) * (px - p1.x)) / l12
+            let d2 = sign * ((p3.x - p2.x) * (py - p2.y) - (p3.y - p2.y) * (px - p2.x)) / l23
+            let d3 = sign * ((p1.x - p3.x) * (py - p3.y) - (p1.y - p3.y) * (px - p3.x)) / l31
+            let min_d = std.f64.min(d1, std.f64.min(d2, d3))
+            let cov = clamp01(min_d + 0.5)
+            if cov > 0.0 {
+                f.blend_pixel(x, y, c, cov)
+            }
+            x += 1
+        }
+        y += 1
+    }
+}
+
+fn px_of(p: pluck.geometry.Point, t: Transform) -> pluck.geometry.Point {
+    pluck.geometry.Point.new(p.x * t.scale - t.origin_x, p.y * t.scale - t.origin_y)
+}
+
+/// Freehand path with round joins (opaque).
+fn draw_polyline(mut f: Frame, points: [pluck.geometry.Point], t: Transform, width_px: f64, c: pluck.annotation.Rgba) {
+    if points.len() == 0 { return }
+    if points.len() == 1 {
+        let p = px_of(points[0], t)
+        f.draw_segment(p, p, width_px, c)
+        return
+    }
+    let i = 1u64
+    while i < points.len() {
+        let a = px_of(points[i - 1], t)
+        let b = px_of(points[i], t)
+        f.draw_segment(a, b, width_px, c)
+        i += 1
+    }
+}
+
+/// Translucent highlighter: max coverage over all segments, blended once at ~38% alpha.
+fn draw_highlighter(mut f: Frame, points: [pluck.geometry.Point], t: Transform, width_px: f64, c: pluck.annotation.Rgba) {
+    if points.len() == 0 { return }
+    let half = width_px * 0.5
+    let pad = half + 2.0
+    // Bounding box in pixel coordinates.
+    let first = px_of(points[0], t)
+    let min_x = first.x
+    let max_x = first.x
+    let min_y = first.y
+    let max_y = first.y
+    for p in points {
+        let q = px_of(p, t)
+        min_x = std.f64.min(min_x, q.x)
+        max_x = std.f64.max(max_x, q.x)
+        min_y = std.f64.min(min_y, q.y)
+        max_y = std.f64.max(max_y, q.y)
+    }
+    let bx0 = std.f64.floor(min_x - pad).to_i64()
+    let by0 = std.f64.floor(min_y - pad).to_i64()
+    let bx1 = std.f64.ceil(max_x + pad).to_i64()
+    let by1 = std.f64.ceil(max_y + pad).to_i64()
+    let bw = bx1 - bx0
+    let bh = by1 - by0
+    if bw <= 0 || bh <= 0 || bw > 20000 || bh > 20000 { return }
+    let mask = Vec.filled<u8>((bw * bh).to_u64(), 0u8)
+
+    let seg_count = if points.len() == 1 { 1u64 } else { points.len() - 1 }
+    let s = 0u64
+    while s < seg_count {
+        let a = if points.len() == 1 { first } else { px_of(points[s], t) }
+        let b = if points.len() == 1 { first } else { px_of(points[s + 1], t) }
+        let sx0 = std.num.max(std.f64.floor(std.f64.min(a.x, b.x) - pad).to_i64() - bx0, 0i64)
+        let sx1 = std.num.min(std.f64.ceil(std.f64.max(a.x, b.x) + pad).to_i64() - bx0, bw)
+        let sy0 = std.num.max(std.f64.floor(std.f64.min(a.y, b.y) - pad).to_i64() - by0, 0i64)
+        let sy1 = std.num.min(std.f64.ceil(std.f64.max(a.y, b.y) + pad).to_i64() - by0, bh)
+        let yy = sy0
+        while yy < sy1 {
+            let xx = sx0
+            while xx < sx1 {
+                let px = (xx + bx0).to_f64() + 0.5
+                let py = (yy + by0).to_f64() + 0.5
+                let d = dist_to_segment(a.x, a.y, b.x, b.y, px, py)
+                let cov = clamp01(half + 0.5 - d)
+                if cov > 0.0 {
+                    let m_idx = (yy * bw + xx).to_u64()
+                    let v = std.f64.round(cov * 255.0).to_u8()
+                    if v > mask[m_idx] {
+                        mask[m_idx] = v
+                    }
+                }
+                xx += 1
+            }
+            yy += 1
+        }
+        s += 1
+    }
+
+    let yy = 0i64
+    while yy < bh {
+        let xx = 0i64
+        while xx < bw {
+            let m = mask[(yy * bw + xx).to_u64()]
+            if m > 0 {
+                let cov = (m.to_f64() / 255.0) * 0.38
+                f.blend_pixel(xx + bx0, yy + by0, c, cov)
+            }
+            xx += 1
+        }
+        yy += 1
+    }
+}
+
+fn round_away(x: f64) -> i64 {
+    if x >= 0.0 { std.f64.floor(x + 0.5).to_i64() } else { -std.f64.floor(-x + 0.5).to_i64() }
+}
+
+fn draw_rect_outline(mut f: Frame, a: pluck.geometry.Point, b: pluck.geometry.Point, width_px: f64, c: pluck.annotation.Rgba) {
+    let x0 = round_away(std.f64.min(a.x, b.x))
+    let y0 = round_away(std.f64.min(a.y, b.y))
+    let x1 = round_away(std.f64.max(a.x, b.x))
+    let y1 = round_away(std.f64.max(a.y, b.y))
+    let t = std.num.max(round_away(width_px), 1i64)
+    if x1 - x0 < 2 || y1 - y0 < 2 { return }
+    let tw = std.num.min(t, std.num.max(x1 - x0, 1i64))
+    let th = std.num.min(t, std.num.max(y1 - y0, 1i64))
+    f.fill_rect_px(x0, y0, x1 - x0, th, c)
+    f.fill_rect_px(x0, y1 - th, x1 - x0, th, c)
+    f.fill_rect_px(x0, y0, tw, y1 - y0, c)
+    f.fill_rect_px(x1 - tw, y0, tw, y1 - y0, c)
+}
+
+fn draw_arrow(mut f: Frame, a: pluck.geometry.Point, b: pluck.geometry.Point, width_px: f64, t: Transform, c: pluck.annotation.Rgba) {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len = std.f64.hypot(dx, dy)
+    if len < 0.001 { return }
+    let ux = dx / len
+    let uy = dy / len
+    let head_len = std.f64.max(11.0 * t.scale, width_px * 3.8)
+    let head_w = std.f64.max(8.0 * t.scale, width_px * 2.8)
+    let hl = std.f64.min(head_len, len * 0.9)
+    let base_x = b.x - ux * hl
+    let base_y = b.y - uy * hl
+    let px = -uy
+    let py = ux
+    f.draw_segment(a, pluck.geometry.Point.new(base_x, base_y), width_px, c)
+    let p1 = pluck.geometry.Point.new(base_x + px * head_w * 0.5, base_y + py * head_w * 0.5)
+    let p2 = pluck.geometry.Point.new(base_x - px * head_w * 0.5, base_y - py * head_w * 0.5)
+    fill_triangle(mut f, b, p1, p2, c)
+}
+
+// ---------------------------------------------------------------------------
+// Text rendering
+// ---------------------------------------------------------------------------
+
+fn glyph_alpha(font: pluck.font.Font, idx: u64, sx: f64, sy: f64) -> f64 {
+    let w = font.widths[idx].to_i64()
+    let h = font.line_height.to_i64()
+    if sx < -0.5 || sy < -0.5 || sx > w.to_f64() - 0.5 || sy > h.to_f64() - 0.5 { return 0.0 }
+    let x0 = std.f64.floor(sx).to_i64()
+    let y0 = std.f64.floor(sy).to_i64()
+    let fx = sx - x0.to_f64()
+    let fy = sy - y0.to_f64()
+    let base = font.offsets[idx].to_u64()
+    let a00 = glyph_sample(font, base, w, h, x0, y0)
+    let a10 = glyph_sample(font, base, w, h, x0 + 1, y0)
+    let a01 = glyph_sample(font, base, w, h, x0, y0 + 1)
+    let a11 = glyph_sample(font, base, w, h, x0 + 1, y0 + 1)
+    let top = a00 + (a10 - a00) * fx
+    let bot = a01 + (a11 - a01) * fx
+    (top + (bot - top) * fy) / 255.0
+}
+
+fn glyph_sample(font: pluck.font.Font, base: u64, w: i64, h: i64, x: i64, y: i64) -> f64 {
+    if x < 0 || y < 0 || x >= w || y >= h { return 0.0 }
+    let idx = base + y.to_u64() * w.to_u64() + x.to_u64()
+    if idx >= font.data.len() { return 0.0 }
+    font.data[idx].to_f64()
+}
+
+/// Draw text with its top-left corner at (x_px, y_px) in device pixels.
+pub fn Frame.draw_text(mut f: Frame, font: pluck.font.Font, x_px: f64, y_px: f64, text: str, font_px: f64, c: pluck.annotation.Rgba) {
+    if !font.is_loaded() || font_px <= 0.0 || text.len() == 0 { return }
+    let k = font.scale_for(font_px)
+    if k <= 0.0 { return }
+    let dst_h = std.f64.ceil(font.line_height.to_f64() * k).to_i64()
+    let pen_x = std.f64.round(x_px).to_i64()
+    let base_y = std.f64.round(y_px).to_i64()
+    let exact = std.f64.abs(k - 1.0) < 0.001
+    for ch in text.chars() {
+        let code: u32 = ch
+        let idx = font.glyph_index(code)
+        let sw = font.widths[idx].to_i64()
+        let dst_w = std.f64.ceil(sw.to_f64() * k).to_i64()
+        let dy = 0i64
+        while dy < dst_h {
+            let dx = 0i64
+            while dx < dst_w {
+                let a = if exact {
+                    glyph_sample(font, font.offsets[idx].to_u64(), sw, font.line_height.to_i64(), dx, dy) / 255.0
+                } else {
+                    let sx = (dx.to_f64() + 0.5) / k - 0.5
+                    let sy = (dy.to_f64() + 0.5) / k - 0.5
+                    glyph_alpha(font, idx, sx, sy)
+                }
+                if a > 0.004 {
+                    f.blend_pixel(pen_x + dx, base_y + dy, c, a)
+                }
+                dx += 1
+            }
+            dy += 1
+        }
+        pen_x += std.f64.round(font.advances[idx] * k).to_i64()
+    }
+}
+
+/// Draw text with its top-left corner in logical points (overlay transform).
+pub fn Frame.draw_text_logical(mut f: Frame, font: pluck.font.Font, x: f64, y: f64, text: str, font_size: f64, scale: f64, c: pluck.annotation.Rgba) {
+    f.draw_text(font, x * scale, y * scale, text, font_size * scale, c)
+}
+
+// ---------------------------------------------------------------------------
+// Annotation rendering
+// ---------------------------------------------------------------------------
+
+pub fn Frame.draw_annotation(mut f: Frame, font: pluck.font.Font, a: pluck.annotation.Annotation, t: Transform) {
+    match a.kind {
+        .Pen => {
+            let pts: [pluck.geometry.Point] = a.points.view_of()
+            draw_polyline(mut f, pts, t, std.f64.max(a.width * t.scale, 1.0), a.color)
+        }
+        .Highlighter => {
+            let pts: [pluck.geometry.Point] = a.points.view_of()
+            draw_highlighter(mut f, pts, t, std.f64.max(a.width * t.scale, 1.0), a.color)
+        }
+        .Line => {
+            if a.points.len() >= 2 {
+                let p0 = px_of(a.points[0], t)
+                let p1 = px_of(a.points[1], t)
+                f.draw_segment(p0, p1, std.f64.max(a.width * t.scale, 1.0), a.color)
+            }
+        }
+        .Arrow => {
+            if a.points.len() >= 2 {
+                let p0 = px_of(a.points[0], t)
+                let p1 = px_of(a.points[1], t)
+                draw_arrow(mut f, p0, p1, std.f64.max(a.width * t.scale, 1.0), t, a.color)
+            }
+        }
+        .Rect => {
+            if a.points.len() >= 2 {
+                let p0 = px_of(a.points[0], t)
+                let p1 = px_of(a.points[1], t)
+                draw_rect_outline(mut f, p0, p1, std.f64.max(a.width * t.scale, 1.0), a.color)
+            }
+        }
+        .Text => {
+            if a.points.len() >= 1 {
+                let p = px_of(a.points[0], t)
+                f.draw_text(font, p.x, p.y, a.text, a.width * t.scale, a.color)
+            }
+        }
+        .None => {}
+    }
+}
+
+pub fn Frame.draw_annotations(mut f: Frame, font: pluck.font.Font, annotations: [pluck.annotation.Annotation], t: Transform) {
+    for a in annotations {
+        f.draw_annotation(font, a, t)
+    }
+}

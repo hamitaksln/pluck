@@ -1,0 +1,216 @@
+/// Vector annotation model: tools, colors, shapes, and snap math.
+namespace pluck.annotation
+
+@derive(Copy, Eq)
+pub struct Rgba {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+@derive(Copy, Eq)
+pub enum Tool {
+    None,
+    Pen,
+    Line,
+    Arrow,
+    Rect,
+    Highlighter,
+    Text,
+}
+
+pub const PALETTE_COUNT: u64 = 9
+pub const DEFAULT_COLOR_INDEX: u64 = 0
+
+/// Curated high-contrast annotation palette.
+pub fn palette_color(index: u64) -> Rgba {
+    match index % PALETTE_COUNT {
+        0 => Rgba { r: 255, g: 59, b: 48, a: 255 },    // Red
+        1 => Rgba { r: 255, g: 149, b: 0, a: 255 },    // Orange
+        2 => Rgba { r: 255, g: 204, b: 0, a: 255 },    // Yellow
+        3 => Rgba { r: 52, g: 199, b: 89, a: 255 },    // Green
+        4 => Rgba { r: 0, g: 122, b: 255, a: 255 },    // Blue
+        5 => Rgba { r: 175, g: 82, b: 222, a: 255 },   // Purple
+        6 => Rgba { r: 255, g: 45, b: 85, a: 255 },    // Pink
+        7 => Rgba { r: 28, g: 28, b: 30, a: 255 },     // Black
+        _ => Rgba { r: 255, g: 255, b: 255, a: 255 },  // White
+    }
+}
+
+pub fn palette_name(index: u64) -> str {
+    match index % PALETTE_COUNT {
+        0 => "Red",
+        1 => "Orange",
+        2 => "Yellow",
+        3 => "Green",
+        4 => "Blue",
+        5 => "Purple",
+        6 => "Pink",
+        7 => "Black",
+        _ => "White",
+    }
+}
+
+pub fn tool_name(tool: Tool) -> str {
+    match tool {
+        .None => "Select",
+        .Pen => "Pen",
+        .Line => "Line",
+        .Arrow => "Arrow",
+        .Rect => "Rectangle",
+        .Highlighter => "Highlighter",
+        .Text => "Text",
+    }
+}
+
+pub fn tool_shortcut_label(tool: Tool) -> str {
+    match tool {
+        .None => "",
+        .Pen => "P",
+        .Line => "L",
+        .Arrow => "A",
+        .Rect => "R",
+        .Highlighter => "H",
+        .Text => "T",
+    }
+}
+
+pub fn tool_from_key_code(key_code: u32) -> Option<Tool> {
+    match key_code {
+        35 => .Some(.Pen),          // P
+        37 => .Some(.Line),         // L
+        0 => .Some(.Arrow),         // A
+        15 => .Some(.Rect),         // R
+        4 => .Some(.Highlighter),   // H
+        17 => .Some(.Text),         // T
+        53 => .Some(.None),         // Esc (not used for tools; kept explicit)
+        _ => .None,
+    }
+}
+
+pub const DEFAULT_STROKE_WIDTH: f64 = 3.0;
+pub const DEFAULT_HIGHLIGHTER_WIDTH: f64 = 16.0;
+pub const DEFAULT_FONT_SIZE: f64 = 18.0;
+
+pub fn default_width_for(tool: Tool) -> f64 {
+    match tool {
+        .Highlighter => DEFAULT_HIGHLIGHTER_WIDTH,
+        .Text => DEFAULT_FONT_SIZE,
+        _ => DEFAULT_STROKE_WIDTH,
+    }
+}
+
+pub fn min_width_for(tool: Tool) -> f64 {
+    match tool {
+        .Text => 8.0,
+        .Highlighter => 4.0,
+        _ => 1.0,
+    }
+}
+
+pub fn max_width_for(tool: Tool) -> f64 {
+    match tool {
+        .Text => 96.0,
+        .Highlighter => 64.0,
+        _ => 32.0,
+    }
+}
+
+/// One committed (or in-progress) annotation in logical display coordinates.
+pub struct Annotation {
+    pub kind: Tool,
+    pub color: Rgba,
+    pub width: f64,
+    pub points: Vec<pluck.geometry.Point>,
+    pub text: str,
+}
+
+pub fn Annotation.freehand(kind: Tool, color: Rgba, width: f64, start: pluck.geometry.Point) -> Annotation {
+    let pts = Vec.new<pluck.geometry.Point>()
+    pts.push(move start)
+    Annotation { kind, color, width, points: pts, text: "" }
+}
+
+pub fn Annotation.shape(kind: Tool, color: Rgba, width: f64, start: pluck.geometry.Point) -> Annotation {
+    let pts = Vec.new<pluck.geometry.Point>()
+    pts.push(move start)
+    pts.push(move start)
+    Annotation { kind, color, width, points: pts, text: "" }
+}
+
+pub fn Annotation.label(color: Rgba, size: f64, pos: pluck.geometry.Point, move text: str) -> Annotation {
+    let pts = Vec.new<pluck.geometry.Point>()
+    pts.push(move pos)
+    Annotation { kind: .Text, color, width: size, points: pts, text }
+}
+
+pub fn Annotation.is_freehand(a: Annotation) -> bool {
+    a.kind == .Pen || a.kind == .Highlighter
+}
+
+pub fn Annotation.start_point(a: Annotation) -> pluck.geometry.Point {
+    if a.points.len() == 0 { return pluck.geometry.Point.new(0.0, 0.0) }
+    let p = a.points[0]
+    p
+}
+
+pub fn Annotation.end_point(a: Annotation) -> pluck.geometry.Point {
+    let n = a.points.len()
+    if n == 0 { return pluck.geometry.Point.new(0.0, 0.0) }
+    let p = a.points[n - 1]
+    p
+}
+
+pub fn Annotation.update_end(mut a: Annotation, p: pluck.geometry.Point) {
+    let n = a.points.len()
+    if n == 0 {
+        a.points.push(move p)
+    } else if a.is_freehand() {
+        a.points.push(move p)
+    } else {
+        let last = n - 1
+        a.points[last] = p
+    }
+}
+
+/// Effective stroke width in logical points (freehand highlighter uses wide alpha strokes).
+pub fn Annotation.stroke_width(a: Annotation) -> f64 {
+    a.width
+}
+
+fn round_away(x: f64) -> f64 {
+    if x >= 0.0 { std.f64.floor(x + 0.5) } else { -std.f64.floor(-x + 0.5) }
+}
+
+/// Snap an endpoint to the nearest 15-degree ray from `start` (Shift for lines/arrows).
+pub fn snap_angle(start: pluck.geometry.Point, end: pluck.geometry.Point) -> pluck.geometry.Point {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let len = std.f64.hypot(dx, dy)
+    if len <= 0.0001 { return end }
+    let step = std.f64.PI / 12.0
+    let angle = std.f64.atan2(dy, dx)
+    let snapped = round_away(angle / step) * step
+    pluck.geometry.Point.new(start.x + std.f64.cos(snapped) * len, start.y + std.f64.sin(snapped) * len)
+}
+
+/// Constrain an endpoint to a square (Shift for rectangle).
+pub fn snap_square(start: pluck.geometry.Point, end: pluck.geometry.Point) -> pluck.geometry.Point {
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let side = std.f64.max(std.f64.abs(dx), std.f64.abs(dy))
+    let sx = if dx < 0.0 { -1.0 } else { 1.0 }
+    let sy = if dy < 0.0 { -1.0 } else { 1.0 }
+    pluck.geometry.Point.new(start.x + sx * side, start.y + sy * side)
+}
+
+/// Apply Shift constraints for the given tool.
+pub fn constrain_endpoint(tool: Tool, start: pluck.geometry.Point, end: pluck.geometry.Point, shift: bool) -> pluck.geometry.Point {
+    if !shift { return end }
+    match tool {
+        .Line | .Arrow => snap_angle(start, end),
+        .Rect => snap_square(start, end),
+        _ => end,
+    }
+}

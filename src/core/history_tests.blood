@@ -1,0 +1,71 @@
+namespace pluck.history.tests
+
+fn make_pen(i: u64) -> pluck.annotation.Annotation {
+    pluck.annotation.Annotation.freehand(
+        .Pen,
+        pluck.annotation.palette_color(0),
+        3.0,
+        pluck.geometry.Point.new(i.to_f64(), 0.0),
+    )
+}
+
+test "undo and redo move annotations between stacks" {
+    let h = pluck.history.History.new()
+    assert !h.can_undo() && !h.can_redo()
+    assert !h.undo()
+    assert !h.redo()
+
+    h.push(make_pen(1))
+    h.push(make_pen(2))
+    assert h.len() == 2 && h.can_undo() && !h.can_redo()
+
+    assert h.undo()
+    assert h.len() == 1 && h.can_redo()
+    assert h.redo()
+    assert h.len() == 2 && !h.can_redo()
+
+    assert h.undo()
+    assert h.undo()
+    assert h.len() == 0
+    assert !h.undo()
+}
+
+test "push clears the redo stack" {
+    let h = pluck.history.History.new()
+    h.push(make_pen(1))
+    h.push(make_pen(2))
+    assert h.undo()
+    assert h.can_redo()
+    h.push(make_pen(3))
+    assert !h.can_redo()
+    assert h.len() == 2
+    // The new annotation is the top of the stack.
+    let top = h.undo_stack[1]
+    assert top.start_point().x == 3.0
+}
+
+test "history invariants hold over random operations" (seed: u64, mut random: std.Tape) {
+    let h = pluck.history.History.new()
+    let ops = 40u64
+    let i = 0u64
+    while i < ops {
+        let op = random.pick(3)
+        if op == 0 {
+            h.push(make_pen(i))
+        } else if op == 1 {
+            let had = h.can_undo()
+            let did = h.undo()
+            assert did == had
+        } else {
+            let had = h.can_redo()
+            let did = h.redo()
+            assert did == had
+        }
+        // After a push, redo is empty; when redo is non-empty, undo can happen.
+        if op == 0 { assert !h.can_redo() }
+        if h.can_redo() { assert h.can_undo() || h.undo_stack.len() == 0 }
+        i += 1
+    }
+    h.clear()
+    assert !h.can_undo() && !h.can_redo() && h.len() == 0
+}

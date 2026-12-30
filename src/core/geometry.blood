@@ -1,0 +1,233 @@
+/// Pure selection geometry in logical points (origin top-left of the display).
+namespace pluck.geometry
+
+@derive(Copy)
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+@derive(Copy)
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+@derive(Copy)
+pub struct PixelRect {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+pub const MIN_SELECTION: f64 = 8.0
+pub const HANDLE_RADIUS: f64 = 7.0
+
+// Handle indices: 0 NW, 1 N, 2 NE, 3 E, 4 SE, 5 S, 6 SW, 7 W.
+pub const HANDLE_NW: u8 = 0
+pub const HANDLE_N: u8 = 1
+pub const HANDLE_NE: u8 = 2
+pub const HANDLE_E: u8 = 3
+pub const HANDLE_SE: u8 = 4
+pub const HANDLE_S: u8 = 5
+pub const HANDLE_SW: u8 = 6
+pub const HANDLE_W: u8 = 7
+
+@derive(Copy)
+pub enum SelectionHit {
+    None,
+    Inside,
+    Handle(u8),
+}
+
+pub fn Point.new(x: f64, y: f64) -> Point {
+    Point { x, y }
+}
+
+pub fn Point.distance_to(a: Point, b: Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+pub fn Rect.new(x: f64, y: f64, w: f64, h: f64) -> Rect {
+    Rect { x, y, w, h }
+}
+
+pub fn Rect.from_points(a: Point, b: Point) -> Rect {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    let w = std.f64.abs(b.x - a.x)
+    let h = std.f64.abs(b.y - a.y)
+    Rect { x, y, w, h }
+}
+
+pub fn Rect.x2(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.y2(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w * 0.5, y: r.y + r.h * 0.5 } }
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0.0 || r.h <= 0.0 }
+pub fn Rect.area(r: Rect) -> f64 { r.w * r.h }
+
+pub fn Rect.contains_point(r: Rect, p: Point) -> bool {
+    p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h
+}
+
+pub fn Rect.intersects(a: Rect, b: Rect) -> bool {
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
+}
+
+pub fn Rect.translate(r: Rect, dx: f64, dy: f64) -> Rect {
+    Rect { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }
+}
+
+pub fn Rect.inset(r: Rect, d: f64) -> Rect {
+    Rect { x: r.x + d, y: r.y + d, w: r.w - 2.0 * d, h: r.h - 2.0 * d }
+}
+
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if hi < lo { return lo }
+    std.f64.clamp(x, lo, hi)
+}
+
+/// Keep a rect fully inside `bounds`, shrinking it first if it is larger than the bounds.
+pub fn Rect.clamp_to(r: Rect, bounds: Rect) -> Rect {
+    let w = std.f64.min(r.w, bounds.w)
+    let h = std.f64.min(r.h, bounds.h)
+    let x = clamp_f64(r.x, bounds.x, bounds.x + bounds.w - w)
+    let y = clamp_f64(r.y, bounds.y, bounds.y + bounds.h - h)
+    Rect { x, y, w, h }
+}
+
+/// Selection produced by dragging from `start` to `current`.
+pub fn selection_from_drag(start: Point, current: Point, bounds: Rect) -> Rect {
+    let a = Point {
+        x: clamp_f64(start.x, bounds.x, bounds.x + bounds.w),
+        y: clamp_f64(start.y, bounds.y, bounds.y + bounds.h),
+    }
+    let b = Point {
+        x: clamp_f64(current.x, bounds.x, bounds.x + bounds.w),
+        y: clamp_f64(current.y, bounds.y, bounds.y + bounds.h),
+    }
+    Rect.from_points(a, b)
+}
+
+/// True when the rect is large enough to be a committed selection.
+pub fn Rect.is_committable(r: Rect) -> bool {
+    r.w >= MIN_SELECTION && r.h >= MIN_SELECTION
+}
+
+pub fn handle_positions(r: Rect) -> [Point; 8] {
+    let cx = r.x + r.w * 0.5
+    let cy = r.y + r.h * 0.5
+    let x2 = r.x + r.w
+    let y2 = r.y + r.h
+    [
+        Point.new(r.x, r.y),
+        Point.new(cx, r.y),
+        Point.new(x2, r.y),
+        Point.new(x2, cy),
+        Point.new(x2, y2),
+        Point.new(cx, y2),
+        Point.new(r.x, y2),
+        Point.new(r.x, cy),
+    ]
+}
+
+pub fn hit_handle(r: Rect, p: Point, radius: f64) -> Option<u8> {
+    let positions = handle_positions(r)
+    let best = radius + 1.0
+    let best_index: u8 = 255
+    let i = 0u64
+    while i < 8 {
+        let d = Point.distance_to(p, positions[i])
+        if d <= radius && d < best {
+            best = d
+            best_index = i.to_u8()
+        }
+        i += 1
+    }
+    if best_index == 255 { .None } else { .Some(best_index) }
+}
+
+pub fn hit_selection(r: Rect, p: Point, radius: f64) -> SelectionHit {
+    if r.is_empty() { return .None }
+    match hit_handle(r, p, radius) {
+        .Some(h) => .Handle(h),
+        .None => {
+            if r.contains_point(p) { .Inside } else { .None }
+        }
+    }
+}
+
+fn is_left_handle(h: u8) -> bool { h == HANDLE_NW || h == HANDLE_SW || h == HANDLE_W }
+fn is_right_handle(h: u8) -> bool { h == HANDLE_NE || h == HANDLE_E || h == HANDLE_SE }
+fn is_top_handle(h: u8) -> bool { h == HANDLE_NW || h == HANDLE_N || h == HANDLE_NE }
+fn is_bottom_handle(h: u8) -> bool { h == HANDLE_SE || h == HANDLE_S || h == HANDLE_SW }
+
+/// Resize a selection by dragging handle `handle` to `p`, staying inside bounds
+/// and keeping at least `min_size` in each dimension.
+pub fn Rect.resized(r: Rect, handle: u8, p: Point, bounds: Rect, min_size: f64) -> Rect {
+    let bx2 = bounds.x + bounds.w
+    let by2 = bounds.y + bounds.h
+    let px = clamp_f64(p.x, bounds.x, bx2)
+    let py = clamp_f64(p.y, bounds.y, by2)
+
+    let left = r.x
+    let top = r.y
+    let right = r.x + r.w
+    let bottom = r.y + r.h
+
+    // Guard against a starting rect degenerate in one axis.
+    if right - left < min_size { right = left + min_size }
+    if bottom - top < min_size { bottom = top + min_size }
+
+    if is_left_handle(handle) {
+        left = clamp_f64(px, bounds.x, right - min_size)
+    }
+    if is_right_handle(handle) {
+        right = clamp_f64(px, left + min_size, bx2)
+    }
+    if is_top_handle(handle) {
+        top = clamp_f64(py, bounds.y, bottom - min_size)
+    }
+    if is_bottom_handle(handle) {
+        bottom = clamp_f64(py, top + min_size, by2)
+    }
+
+    // Re-clamp the moved edge in case bounds are tighter than min_size.
+    if right - left < min_size {
+        if is_left_handle(handle) { left = right - min_size } else { right = left + min_size }
+    }
+    if bottom - top < min_size {
+        if is_top_handle(handle) { top = bottom - min_size } else { bottom = top + min_size }
+    }
+
+    Rect { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+/// Move a selection by a delta, clamped fully inside bounds.
+pub fn Rect.moved_by(r: Rect, dx: f64, dy: f64, bounds: Rect) -> Rect {
+    let moved = Rect { x: r.x + dx, y: r.y + dy, w: r.w, h: r.h }
+    moved.clamp_to(bounds)
+}
+
+fn round_half_up(x: f64) -> f64 {
+    std.f64.floor(x + 0.5)
+}
+
+/// Convert logical points to integer backing pixels.
+pub fn to_pixels(r: Rect, scale: f64) -> PixelRect {
+    let x0 = round_half_up(r.x * scale).to_i64()
+    let y0 = round_half_up(r.y * scale).to_i64()
+    let x1 = round_half_up((r.x + r.w) * scale).to_i64()
+    let y1 = round_half_up((r.y + r.h) * scale).to_i64()
+    PixelRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// Convert a logical point to integer backing pixels.
+pub fn point_to_pixels(p: Point, scale: f64) -> Point {
+    Point { x: p.x * scale, y: p.y * scale }
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "pluck"
+    version: "0.1.0"
+    entry: "pluck.main"
+    src: "src"
+    deps: [
+        Dep { name: "macos_ffi", allow_ffi: true }
+    ]
+}

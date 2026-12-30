@@ -1,0 +1,296 @@
+/// Typed Blood wrapper over the macOS Objective-C bridge.
+namespace macos_ffi
+
+@repr(C) @derive(Copy)
+pub struct Event {
+    pub kind: i32,
+    pub a: i32,
+    pub b: i64,
+    pub c: i64,
+    pub d: i64,
+    pub e: i64,
+    pub x: f64,
+    pub y: f64,
+    pub dx: f64,
+    pub dy: f64,
+    pub text_len: i32,
+    pub text: [u8; 32],
+}
+
+@repr(C) @derive(Copy)
+pub struct DisplayInfo {
+    pub display_id: i32,
+    pub is_main: i32,
+    pub logical_width: f64,
+    pub logical_height: f64,
+    pub pixel_width: i32,
+    pub pixel_height: i32,
+    pub scale: f64,
+}
+
+// Event kinds (must match macos_bridge.m).
+pub const EV_NONE: i32 = 0
+pub const EV_CAPTURE_SELECTED: i32 = 1
+pub const EV_CAPTURE_FULL: i32 = 2
+pub const EV_OPEN_SETTINGS: i32 = 3
+pub const EV_QUIT: i32 = 4
+pub const EV_SETTINGS_RECORD_START: i32 = 5
+pub const EV_SETTINGS_KEY: i32 = 6
+pub const EV_SETTINGS_CANCEL: i32 = 7
+pub const EV_SETTINGS_RESET: i32 = 8
+pub const EV_SETTINGS_CLOSED: i32 = 9
+pub const EV_OVERLAY_MOUSE_DOWN: i32 = 20
+pub const EV_OVERLAY_MOUSE_DRAG: i32 = 21
+pub const EV_OVERLAY_MOUSE_UP: i32 = 22
+pub const EV_OVERLAY_MOUSE_MOVE: i32 = 23
+pub const EV_OVERLAY_SCROLL: i32 = 24
+pub const EV_OVERLAY_KEY_DOWN: i32 = 25
+
+// Canonical modifier bits (must match macos_bridge.m and pluck.config).
+pub const MOD_SHIFT: u32 = 1
+pub const MOD_CTRL: u32 = 2
+pub const MOD_OPT: u32 = 4
+pub const MOD_CMD: u32 = 8
+
+pub extern service Bridge {
+    fn app_init() -> i32 = "pluck_app_init"
+    fn app_shutdown() = "pluck_app_shutdown"
+    fn pump(timeout_ms: i32) = "pluck_pump"
+    fn poll_event(mut ev: Event) -> i32 = "pluck_poll_event"
+    fn update_shortcuts(
+        selected_mods: u32,
+        selected_key: u32,
+        full_mods: u32,
+        full_key: u32,
+        selected_label: [u8],
+        full_label: [u8],
+    ) -> i32 = "pluck_update_shortcuts"
+    fn settings_show() = "pluck_settings_show"
+    fn settings_set_warning(message: [u8]) = "pluck_settings_set_warning"
+    fn settings_set_recording(slot: i32) = "pluck_settings_set_recording"
+    fn permission_status() -> i32 = "pluck_permission_status"
+    fn permission_request() -> i32 = "pluck_permission_request"
+    fn open_permission_settings() = "pluck_open_permission_settings"
+    fn show_permission_guide() = "pluck_show_permission_guide"
+    fn debug_push(kind: i32, a: i32, b: i64, c: i64) = "pluck_debug_push"
+    fn debug_status_item_present() -> i32 = "pluck_debug_status_item_present"
+    fn debug_settings_visible() -> i32 = "pluck_debug_settings_visible"
+    fn debug_close_settings() = "pluck_debug_close_settings"
+    fn debug_clipboard_has_png() -> i32 = "pluck_debug_clipboard_has_png"
+    fn debug_write_clipboard_png(path: [u8]) -> i32 = "pluck_debug_write_clipboard_png"
+    fn debug_snapshot_settings() -> i32 = "pluck_debug_snapshot_settings"
+    fn active_display_info(mut info: DisplayInfo) -> i32 = "pluck_active_display_info"
+    fn capture_active(mut buf: [u8]) -> i32 = "pluck_capture_active"
+    fn prefetch_capture() = "pluck_prefetch_capture"
+    fn overlay_open(pixels: [u8], width: i32, height: i32, scale: f64, full_mode: i32) -> i32 = "pluck_overlay_open"
+    fn overlay_present(pixels: [u8], width: i32, height: i32) -> i32 = "pluck_overlay_present"
+    fn overlay_close() = "pluck_overlay_close"
+    fn overlay_set_cursor(kind: i32) = "pluck_overlay_set_cursor"
+    fn debug_overlay_visible() -> i32 = "pluck_debug_overlay_visible"
+    fn debug_overlay_is_key() -> i32 = "pluck_debug_overlay_is_key"
+    fn debug_overlay_can_become_key() -> i32 = "pluck_debug_overlay_can_become_key"
+    fn debug_overlay_first_responder_is_view() -> i32 = "pluck_debug_overlay_first_responder_is_view"
+    fn debug_post_key(key_code: i32, chars: [u8], mods: u32) = "pluck_debug_post_key"
+    fn debug_post_mouse(kind: i32, x: f64, y: f64, mods: i32) = "pluck_debug_post_mouse"
+    fn debug_push_pointer(kind: i32, a: i32, b: i64, c: i64, x: f64, y: f64, dx: f64, dy: f64) = "pluck_debug_push_pointer"
+    fn debug_push_text_key(key_code: i64, mods: i64, text: [u8]) = "pluck_debug_push_text_key"
+    fn now_ms() -> i64 = "pluck_now_ms"
+    fn clipboard_write_png(png: [u8]) -> i32 = "pluck_clipboard_write_png"
+    fn save_panel(hint: [u8], mut out_path: [u8]) -> i32 = "pluck_save_panel"
+    fn encode_jpeg(pixels: [u8], width: i32, height: i32, quality: f64, mut out: [u8]) -> i32 = "pluck_encode_jpeg"
+    fn show_toast(message: [u8]) = "pluck_show_toast"
+    fn default_filename(mut out: [u8]) -> i32 = "pluck_default_filename"
+}
+
+pub fn app_init() -> i32 needs { Bridge } {
+    Bridge.app_init()
+}
+
+pub fn app_shutdown() needs { Bridge } {
+    Bridge.app_shutdown()
+}
+
+pub fn pump(timeout_ms: i32) needs { Bridge } {
+    Bridge.pump(timeout_ms)
+}
+
+pub fn poll_event() -> Option<Event> needs { Bridge } {
+    let ev = Event {
+        kind: 0, a: 0, b: 0, c: 0, d: 0, e: 0,
+        x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, text_len: 0, text: [0u8; 32],
+    }
+    let found = Bridge.poll_event(mut ev)
+    if found != 0 { .Some(ev) } else { .None }
+}
+
+pub fn update_shortcuts(
+    selected_mods: u32,
+    selected_key: u32,
+    full_mods: u32,
+    full_key: u32,
+    selected_label: str,
+    full_label: str,
+) -> i32 needs { Bridge } {
+    let a = std.bytes.of_str(selected_label)
+    let b = std.bytes.of_str(full_label)
+    Bridge.update_shortcuts(selected_mods, selected_key, full_mods, full_key, a, b)
+}
+
+pub fn settings_show() needs { Bridge } {
+    Bridge.settings_show()
+}
+
+pub fn settings_set_warning(message: str) needs { Bridge } {
+    let bytes = std.bytes.of_str(message)
+    Bridge.settings_set_warning(bytes)
+}
+
+pub fn settings_set_recording(slot: u8) needs { Bridge } {
+    Bridge.settings_set_recording(slot.to_i32())
+}
+
+pub fn permission_status() -> bool needs { Bridge } {
+    Bridge.permission_status() != 0
+}
+
+pub fn permission_request() -> bool needs { Bridge } {
+    Bridge.permission_request() != 0
+}
+
+pub fn open_permission_settings() needs { Bridge } {
+    Bridge.open_permission_settings()
+}
+
+pub fn show_permission_guide() needs { Bridge } {
+    Bridge.show_permission_guide()
+}
+
+pub fn debug_push(kind: i32, a: i32, b: i64, c: i64) needs { Bridge } {
+    Bridge.debug_push(kind, a, b, c)
+}
+
+pub fn debug_status_item_present() -> bool needs { Bridge } {
+    Bridge.debug_status_item_present() != 0
+}
+
+pub fn debug_settings_visible() -> bool needs { Bridge } {
+    Bridge.debug_settings_visible() != 0
+}
+
+pub fn debug_close_settings() needs { Bridge } {
+    Bridge.debug_close_settings()
+}
+
+pub fn active_display_info() -> Option<DisplayInfo> needs { Bridge } {
+    let info = DisplayInfo {
+        display_id: 0, is_main: 0, logical_width: 0.0, logical_height: 0.0,
+        pixel_width: 0, pixel_height: 0, scale: 0.0,
+    }
+    let rc = Bridge.active_display_info(mut info)
+    if rc == 0 { .Some(info) } else { .None }
+}
+
+pub fn capture_active(mut buf: [u8]) -> i32 needs { Bridge } {
+    Bridge.capture_active(mut buf)
+}
+
+pub fn overlay_open(pixels: [u8], width: u32, height: u32, scale: f64, full_mode: bool) -> i32 needs { Bridge } {
+    let full: i32 = if full_mode { 1 } else { 0 }
+    Bridge.overlay_open(pixels, width.to_i32(), height.to_i32(), scale, full)
+}
+
+pub fn overlay_present(pixels: [u8], width: u32, height: u32) -> i32 needs { Bridge } {
+    Bridge.overlay_present(pixels, width.to_i32(), height.to_i32())
+}
+
+pub fn overlay_close() needs { Bridge } {
+    Bridge.overlay_close()
+}
+
+pub fn overlay_set_cursor(kind: i32) needs { Bridge } {
+    Bridge.overlay_set_cursor(kind)
+}
+
+pub fn debug_overlay_visible() -> bool needs { Bridge } {
+    Bridge.debug_overlay_visible() != 0
+}
+
+pub fn debug_push_pointer(kind: i32, a: i32, b: i64, c: i64, x: f64, y: f64, dx: f64, dy: f64) needs { Bridge } {
+    Bridge.debug_push_pointer(kind, a, b, c, x, y, dx, dy)
+}
+
+pub fn debug_push_text_key(key_code: i64, mods: i64, text: str) needs { Bridge } {
+    let bytes = std.bytes.of_str(text)
+    Bridge.debug_push_text_key(key_code, mods, bytes)
+}
+
+pub fn Event.text_str(ev: Event) -> str {
+    if ev.text_len <= 0 { return "" }
+    let n = std.num.min(ev.text_len, 32i32).to_u64()
+    let slice: [u8] = ev.text[0..n]
+    std.text.from_utf8_slice(slice) ?? ""
+}
+
+pub fn now_ms() -> i64 needs { Bridge } {
+    Bridge.now_ms()
+}
+
+pub fn clipboard_write_png(png: [u8]) -> i32 needs { Bridge } {
+    Bridge.clipboard_write_png(png)
+}
+
+pub fn save_panel(hint: str, mut out_path: [u8]) -> i32 needs { Bridge } {
+    let h = std.bytes.of_str(hint)
+    Bridge.save_panel(h, mut out_path)
+}
+
+pub fn encode_jpeg(pixels: [u8], width: u32, height: u32, quality: f64, mut out: [u8]) -> i32 needs { Bridge } {
+    Bridge.encode_jpeg(pixels, width.to_i32(), height.to_i32(), quality, mut out)
+}
+
+pub fn show_toast(message: str) needs { Bridge } {
+    let bytes = std.bytes.of_str(message)
+    Bridge.show_toast(bytes)
+}
+
+pub fn default_filename(mut out: [u8]) -> i32 needs { Bridge } {
+    Bridge.default_filename(mut out)
+}
+
+pub fn debug_clipboard_has_png() -> bool needs { Bridge } {
+    Bridge.debug_clipboard_has_png() != 0
+}
+
+pub fn debug_write_clipboard_png(path: str) -> i32 needs { Bridge } {
+    let bytes = std.bytes.of_str(path)
+    Bridge.debug_write_clipboard_png(bytes)
+}
+
+pub fn debug_snapshot_settings() -> i32 needs { Bridge } {
+    Bridge.debug_snapshot_settings()
+}
+
+pub fn prefetch_capture() needs { Bridge } {
+    Bridge.prefetch_capture()
+}
+
+pub fn debug_overlay_is_key() -> bool needs { Bridge } {
+    Bridge.debug_overlay_is_key() != 0
+}
+
+pub fn debug_overlay_can_become_key() -> bool needs { Bridge } {
+    Bridge.debug_overlay_can_become_key() != 0
+}
+
+pub fn debug_overlay_first_responder_is_view() -> bool needs { Bridge } {
+    Bridge.debug_overlay_first_responder_is_view() != 0
+}
+
+pub fn debug_post_key(key_code: u32, chars: str, mods: u32) needs { Bridge } {
+    let bytes = std.bytes.of_str(chars)
+    Bridge.debug_post_key(key_code.to_i32(), bytes, mods)
+}
+
+pub fn debug_post_mouse(kind: i32, x: f64, y: f64, mods: u32) needs { Bridge } {
+    Bridge.debug_post_mouse(kind, x, y, mods.to_i32())
+}

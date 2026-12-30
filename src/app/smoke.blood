@@ -1,0 +1,82 @@
+/// Env-gated smoke test (`PLUCK_SMOKE=1`) verifying Phase 1 event wiring end-to-end.
+namespace pluck.smoke
+
+fn report(label: str, ok: bool) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pluck-smoke: $label = $ok")
+}
+
+fn drain(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let more = true
+    while more {
+        match macos_ffi.poll_event() {
+            .Some(ev) => {
+                match pluck.actions.from_event(ev) {
+                    .Some(action) => pluck.state.dispatch(mut state, action),
+                    .None => {},
+                }
+            }
+            .None => {
+                more = false
+            }
+        }
+    }
+}
+
+fn send(mut state: pluck.state.State, kind: i32, a: i32, b: i64, c: i64)
+    needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env }
+{
+    macos_ffi.debug_push(kind, a, b, c)
+    macos_ffi.pump(20)
+    drain(mut state)
+}
+
+pub fn run(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    macos_ffi.pump(20)
+    drain(mut state)
+
+    report("status item present", macos_ffi.debug_status_item_present())
+
+    // Open Settings.
+    send(mut state, macos_ffi.EV_OPEN_SETTINGS, 0, 0, 0)
+    report("settings window visible", macos_ffi.debug_settings_visible())
+    report("settings state open", state.settings_open)
+    macos_ffi.pump(60)
+    let _ = macos_ffi.debug_snapshot_settings()
+    pluck.overlay_smoke.snapshot_full_screen("/tmp/pluck_preview/real_settings.png")
+
+    // Record Cmd+S for Selected Area.
+    send(mut state, macos_ffi.EV_SETTINGS_RECORD_START, 1, 0, 0)
+    send(mut state, macos_ffi.EV_SETTINGS_KEY, 1, 1, 8)
+    report("assigned Cmd+S to selected", state.config.selected.modifiers == 8 && state.config.selected.key_code == 1)
+    report("recording cleared", state.recording == 0)
+    let text = std.sys.Fs.read_text(state.config_path) ?? ""
+    report("config persisted to disk", text.contains("\"key_code\":1"))
+
+    // Duplicate binding must be rejected with a warning.
+    send(mut state, macos_ffi.EV_SETTINGS_KEY, 2, 1, 8)
+    report("duplicate rejected with warning", state.warning.len() > 0)
+    report("duplicate did not change full slot", state.config.full == pluck.config.Shortcut.new(1, 120))
+
+    // Escape cancels recording without changing config.
+    send(mut state, macos_ffi.EV_SETTINGS_RECORD_START, 2, 0, 0)
+    report("recording slot 2", state.recording == 2)
+    send(mut state, macos_ffi.EV_SETTINGS_CANCEL, 2, 53, 0)
+    report("escape cancels recording", state.recording == 0)
+
+    // Reset to defaults.
+    send(mut state, macos_ffi.EV_SETTINGS_RESET, 0, 0, 0)
+    report("reset restores defaults", state.config == pluck.config.Config.default())
+    let text2 = std.sys.Fs.read_text(state.config_path) ?? ""
+    report("defaults persisted", text2.contains("\"key_code\":122"))
+
+    // Close Settings window through the real close path.
+    macos_ffi.debug_close_settings()
+    macos_ffi.pump(20)
+    drain(mut state)
+    report("settings window hidden after close", !macos_ffi.debug_settings_visible())
+    report("settings state closed", !state.settings_open)
+
+    // Quit.
+    send(mut state, macos_ffi.EV_QUIT, 0, 0, 0)
+    report("quit sets running false", !state.running)
+}

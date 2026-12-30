@@ -1,0 +1,34 @@
+/// Input actions translated from raw bridge events.
+namespace pluck.actions
+
+@derive(Copy)
+pub enum Action {
+    CaptureSelected,
+    CaptureFull,
+    OpenSettings,
+    Quit,
+    SettingsRecordStart { slot: u8 },
+    SettingsKey { slot: u8, key_code: u32, modifiers: u32 },
+    SettingsCancel { slot: u8 },
+    SettingsReset,
+    SettingsClosed,
+}
+
+pub fn from_event(ev: macos_ffi.Event) -> Option<Action> {
+    match ev.kind {
+        1 => .Some(Action.CaptureSelected),
+        2 => .Some(Action.CaptureFull),
+        3 => .Some(Action.OpenSettings),
+        4 => .Some(Action.Quit),
+        5 => .Some(Action.SettingsRecordStart { slot: ev.a.to_u8() }),
+        6 => .Some(Action.SettingsKey {
+            slot: ev.a.to_u8(),
+            key_code: ev.b.to_u32(),
+            modifiers: ev.c.to_u32(),
+        }),
+        7 => .Some(Action.SettingsCancel { slot: ev.a.to_u8() }),
+        8 => .Some(Action.SettingsReset),
+        9 => .Some(Action.SettingsClosed),
+        _ => .None,
+    }
+}

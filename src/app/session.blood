@@ -1,0 +1,667 @@
+/// Active capture session state and pure interaction logic.
+namespace pluck.session
+
+@derive(Copy, Eq)
+pub enum Command {
+    None,
+    Copy,
+    Save,
+    Close,
+}
+
+@derive(Copy)
+pub enum Interaction {
+    None,
+    CreatingSelection { start: pluck.geometry.Point, previous: pluck.geometry.Rect, had_previous: bool },
+    MovingSelection { start_point: pluck.geometry.Point, start_rect: pluck.geometry.Rect },
+    ResizingSelection { handle: u8, start_rect: pluck.geometry.Rect },
+    Drawing { start: pluck.geometry.Point },
+}
+
+pub const CURSOR_CROSSHAIR: i32 = 0;
+pub const CURSOR_ARROW: i32 = 1;
+pub const CURSOR_OPEN_HAND: i32 = 2;
+pub const CURSOR_RESIZE_UD: i32 = 3;
+pub const CURSOR_RESIZE_LR: i32 = 4;
+
+pub const KEY_ESC: u32 = 53;
+pub const KEY_RETURN: u32 = 36;
+pub const KEY_KEYPAD_ENTER: u32 = 76;
+pub const KEY_DELETE: u32 = 51;
+pub const KEY_A: u32 = 0;
+pub const KEY_S: u32 = 1;
+pub const KEY_Z: u32 = 6;
+pub const KEY_C: u32 = 8;
+
+pub struct CaptureSession {
+    pub active: bool,
+    pub full_mode: bool,
+    pub display_id: i32,
+    pub display_w: f64,
+    pub display_h: f64,
+    pub scale: f64,
+    pub pixel_w: u32,
+    pub pixel_h: u32,
+    pub screenshot: Vec<u8>,
+    pub dimmed_screen: Vec<u8>,
+    pub backdrop: Vec<u8>,
+    pub backdrop_valid: bool,
+    pub backdrop_selection: pluck.geometry.Rect,
+    pub frame: pluck.render.Frame,
+    pub selection: pluck.geometry.Rect,
+    pub has_selection: bool,
+    pub tool: pluck.annotation.Tool,
+    pub color_index: u64,
+    pub stroke_width: f64,
+    pub highlighter_width: f64,
+    pub font_size: f64,
+    pub history: pluck.history.History,
+    pub draft: Vec<pluck.annotation.Annotation>,
+    pub interaction: Interaction,
+    pub text_active: bool,
+    pub text_pos: pluck.geometry.Point,
+    pub text_buf: str,
+    pub hover_ann: Option<u8>,
+    pub hover_act: Option<u8>,
+    pub hover_swatch: Option<u64>,
+    pub palette_open: bool,
+    pub hint_active: bool,
+    pub hint_text: str,
+    pub hint_until_ms: i64,
+    pub mouse: pluck.geometry.Point,
+    pub cursor: i32,
+    pub dirty: bool,
+}
+
+fn dummy_annotation() -> pluck.annotation.Annotation {
+    pluck.annotation.Annotation.freehand(
+        .Pen,
+        pluck.annotation.palette_color(0),
+        3.0,
+        pluck.geometry.Point.new(0.0, 0.0),
+    )
+}
+
+pub fn CaptureSession.empty() -> CaptureSession {
+    CaptureSession {
+        active: false,
+        full_mode: false,
+        display_id: 0,
+        display_w: 0.0,
+        display_h: 0.0,
+        scale: 1.0,
+        pixel_w: 0,
+        pixel_h: 0,
+        screenshot: Vec.new<u8>(),
+        dimmed_screen: Vec.new<u8>(),
+        backdrop: Vec.new<u8>(),
+        backdrop_valid: false,
+        backdrop_selection: pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0),
+        frame: pluck.render.Frame.new(0, 0),
+        selection: pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0),
+        has_selection: false,
+        tool: .None,
+        color_index: pluck.annotation.DEFAULT_COLOR_INDEX,
+        stroke_width: pluck.annotation.DEFAULT_STROKE_WIDTH,
+        highlighter_width: pluck.annotation.DEFAULT_HIGHLIGHTER_WIDTH,
+        font_size: pluck.annotation.DEFAULT_FONT_SIZE,
+        history: pluck.history.History.new(),
+        draft: Vec.new<pluck.annotation.Annotation>(),
+        interaction: .None,
+        text_active: false,
+        text_pos: pluck.geometry.Point.new(0.0, 0.0),
+        text_buf: "",
+        hover_ann: .None,
+        hover_act: .None,
+        hover_swatch: .None,
+        palette_open: false,
+        hint_active: false,
+        hint_text: "",
+        hint_until_ms: 0,
+        mouse: pluck.geometry.Point.new(0.0, 0.0),
+        cursor: CURSOR_CROSSHAIR,
+        dirty: false,
+    }
+}
+
+pub fn CaptureSession.bounds(s: CaptureSession) -> pluck.geometry.Rect {
+    pluck.geometry.Rect.new(0.0, 0.0, s.display_w, s.display_h)
+}
+
+pub fn CaptureSession.current_color(s: CaptureSession) -> pluck.annotation.Rgba {
+    pluck.annotation.palette_color(s.color_index)
+}
+
+pub fn CaptureSession.is_full_selection(s: CaptureSession) -> bool {
+    let b = s.bounds()
+    std.f64.abs(s.selection.x - b.x) < 0.5
+        && std.f64.abs(s.selection.y - b.y) < 0.5
+        && std.f64.abs(s.selection.w - b.w) < 0.5
+        && std.f64.abs(s.selection.h - b.h) < 0.5
+}
+
+fn clamp_f64(x: f64, lo: f64, hi: f64) -> f64 {
+    if hi < lo { return lo }
+    std.f64.clamp(x, lo, hi)
+}
+
+fn clamp_handle_point(p: pluck.geometry.Point, w: f64, h: f64) -> pluck.geometry.Point {
+    let m = 5.0
+    pluck.geometry.Point.new(clamp_f64(p.x, m, w - m), clamp_f64(p.y, m, h - m))
+}
+
+/// Handle centers in logical points. For a full-display selection they are nudged
+/// inside the screen edges so all eight stay visible and grabbable.
+pub fn CaptureSession.handle_positions(s: CaptureSession) -> [pluck.geometry.Point; 8] {
+    let pos = pluck.geometry.handle_positions(s.selection)
+    if !s.is_full_selection() { return pos }
+    [
+        clamp_handle_point(pos[0], s.display_w, s.display_h),
+        clamp_handle_point(pos[1], s.display_w, s.display_h),
+        clamp_handle_point(pos[2], s.display_w, s.display_h),
+        clamp_handle_point(pos[3], s.display_w, s.display_h),
+        clamp_handle_point(pos[4], s.display_w, s.display_h),
+        clamp_handle_point(pos[5], s.display_w, s.display_h),
+        clamp_handle_point(pos[6], s.display_w, s.display_h),
+        clamp_handle_point(pos[7], s.display_w, s.display_h),
+    ]
+}
+
+fn CaptureSession.hit_handle(s: CaptureSession, p: pluck.geometry.Point) -> Option<u8> {
+    let pos = s.handle_positions()
+    let radius = pluck.geometry.HANDLE_RADIUS
+    let best = radius + 1.0
+    let best_index: u8 = 255
+    let i = 0u64
+    while i < 8 {
+        let d = pluck.geometry.Point.distance_to(p, pos[i])
+        if d <= radius && d < best {
+            best = d
+            best_index = i.to_u8()
+        }
+        i += 1
+    }
+    if best_index == 255 { .None } else { .Some(best_index) }
+}
+
+pub fn CaptureSession.current_width(s: CaptureSession) -> f64 {
+    match s.tool {
+        .Highlighter => s.highlighter_width,
+        .Text => s.font_size,
+        _ => s.stroke_width,
+    }
+}
+
+fn round_half(x: f64) -> f64 {
+    std.f64.floor(x * 2.0 + 0.5) / 2.0
+}
+
+pub fn CaptureSession.on_scroll(mut s: CaptureSession, dy: f64, now_ms: i64) {
+    if s.tool == .None || dy == 0.0 {
+        return
+    }
+    let new_value = match s.tool {
+        .Highlighter => {
+            let v = std.f64.clamp(round_half(s.highlighter_width + dy), 4.0, 64.0)
+            s.highlighter_width = v
+            v
+        }
+        .Text => {
+            let v = std.f64.clamp(round_half(s.font_size + dy), 8.0, 96.0)
+            s.font_size = v
+            v
+        }
+        _ => {
+            let v = std.f64.clamp(round_half(s.stroke_width + dy), 1.0, 32.0)
+            s.stroke_width = v
+            v
+        }
+    }
+    let n = std.f64.round(new_value).to_i64()
+    s.hint_text = "${n}pt"
+    s.hint_active = true
+    s.hint_until_ms = now_ms + 1200
+}
+
+fn clear_text_editor(mut s: CaptureSession) {
+    s.text_active = false
+    s.text_buf = ""
+}
+
+fn commit_text(mut s: CaptureSession) {
+    if !s.text_active { return }
+    let txt = s.text_buf.clone()
+    s.text_active = false
+    s.text_buf = ""
+    if txt.trim().len() == 0 { return }
+    let color = s.current_color()
+    let pos = s.text_pos
+    let size = s.font_size
+    let ann = pluck.annotation.Annotation.label(color, size, pos, move txt)
+    s.history.push(move ann)
+}
+
+pub fn drop_last_char(text: str) -> str {
+    let n = text.len()
+    if n == 0 { return "" }
+    let idx = n - 1
+    while idx > 0 && (text.byte(idx) & 0xC0) == 0x80 {
+        idx -= 1
+    }
+    let view = text[0..idx]
+    view.clone()
+}
+
+fn start_drawing(mut s: CaptureSession, p: pluck.geometry.Point) {
+    let color = s.current_color()
+    let tool = s.tool
+    let width = match tool {
+        .Highlighter => s.highlighter_width,
+        .Text => s.font_size,
+        _ => s.stroke_width,
+    }
+    let ann = if tool == .Pen || tool == .Highlighter {
+        pluck.annotation.Annotation.freehand(tool, color, width, p)
+    } else {
+        pluck.annotation.Annotation.shape(tool, color, width, p)
+    }
+    s.draft.clear()
+    s.draft.push(move ann)
+    s.interaction = .Drawing { start: p }
+}
+
+pub fn CaptureSession.on_mouse_down(mut s: CaptureSession, p: pluck.geometry.Point, button: i32, mods: u32) -> Command {
+    let _ = mods
+    if button != 0 { return .None }
+    s.mouse = p
+    s.hint_active = false
+    let bounds = s.bounds()
+
+    if s.text_active {
+        commit_text(mut s)
+        return .None
+    }
+
+    if s.palette_open {
+        if s.has_selection {
+            if pluck.layout.hit_palette(s.selection, bounds, p) is .Some(idx) {
+                s.color_index = idx
+                s.palette_open = false
+                s.hover_swatch = .None
+                return .None
+            }
+            match pluck.layout.hit_toolbar(s.selection, bounds, p) {
+                .AnnotationButton(i) => {
+                    if i == pluck.layout.TOOL_COLOR {
+                        s.palette_open = false
+                        s.hover_swatch = .None
+                        return .None
+                    }
+                }
+                _ => {}
+            }
+        }
+        s.palette_open = false
+        s.hover_swatch = .None
+        return .None
+    }
+
+    if s.has_selection {
+        match pluck.layout.hit_toolbar(s.selection, bounds, p) {
+            .AnnotationButton(i) => {
+                if i <= pluck.layout.TOOL_TEXT {
+                    match pluck.layout.tool_for_button(i) {
+                        .Some(t) => {
+                            if s.tool == t { s.tool = .None } else { s.tool = t }
+                            s.draft.clear()
+                            s.interaction = .None
+                        }
+                        .None => {}
+                    }
+                } else if i == pluck.layout.TOOL_COLOR {
+                    s.palette_open = true
+                } else if i == pluck.layout.TOOL_UNDO {
+                    let _ = s.history.undo()
+                    s.draft.clear()
+                }
+                return .None
+            }
+            .ActionButton(i) => {
+                if i == pluck.layout.ACTION_COPY { return .Copy }
+                if i == pluck.layout.ACTION_SAVE { return .Save }
+                if i == pluck.layout.ACTION_CLOSE { return .Close }
+                return .None
+            }
+            .None => {}
+        }
+
+        if s.hit_handle(p) is .Some(handle) {
+            s.interaction = .ResizingSelection { handle, start_rect: s.selection }
+            return .None
+        }
+
+        if s.selection.contains_point(p) {
+            if s.tool == .None {
+                s.interaction = .MovingSelection { start_point: p, start_rect: s.selection }
+            } else if s.tool == .Text {
+                s.text_active = true
+                s.text_pos = p
+                s.text_buf = ""
+            } else {
+                start_drawing(mut s, p)
+            }
+            return .None
+        }
+
+        // Clicked outside the selection.
+        if s.tool == .None {
+            let previous = s.selection
+            s.has_selection = false
+            s.selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+            s.interaction = .CreatingSelection { start: p, previous, had_previous: true }
+        }
+        return .None
+    }
+
+    // No committed selection yet: start dragging one.
+    s.selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+    s.interaction = .CreatingSelection {
+        start: p,
+        previous: pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0),
+        had_previous: false,
+    }
+    .None
+}
+
+pub fn CaptureSession.on_mouse_drag(mut s: CaptureSession, p: pluck.geometry.Point, mods: u32) {
+    s.mouse = p
+    let bounds = s.bounds()
+    match s.interaction {
+        .CreatingSelection { start, .. } => {
+            s.selection = pluck.geometry.selection_from_drag(start, p, bounds)
+        }
+        .MovingSelection { start_point, start_rect } => {
+            s.selection = start_rect.moved_by(p.x - start_point.x, p.y - start_point.y, bounds)
+        }
+        .ResizingSelection { handle, start_rect } => {
+            s.selection = start_rect.resized(handle, p, bounds, pluck.geometry.MIN_SELECTION)
+        }
+        .Drawing { start } => {
+            if s.draft.len() > 0 {
+                if s.draft[0].is_freehand() {
+                    let last = s.draft[0].end_point()
+                    if std.f64.hypot(p.x - last.x, p.y - last.y) >= 1.0 {
+                        s.draft[0].update_end(p)
+                    }
+                } else {
+                    let shift = (mods & pluck.config.MOD_SHIFT) != 0
+                    let end = pluck.annotation.constrain_endpoint(s.tool, start, p, shift)
+                    s.draft[0].update_end(end)
+                }
+            }
+        }
+        .None => {}
+    }
+}
+
+fn shape_is_valid(a: pluck.annotation.Annotation) -> bool {
+    match a.kind {
+        .Pen | .Highlighter => a.points.len() >= 2,
+        .Line | .Arrow => {
+            if a.points.len() < 2 { return false }
+            let d = pluck.geometry.Point.distance_to(a.start_point(), a.end_point())
+            d >= 2.0
+        }
+        .Rect => {
+            if a.points.len() < 2 { return false }
+            let p0 = a.start_point()
+            let p1 = a.end_point()
+            std.f64.abs(p1.x - p0.x) >= 2.0 && std.f64.abs(p1.y - p0.y) >= 2.0
+        }
+        .Text => a.text.len() > 0,
+        .None => false,
+    }
+}
+
+pub fn CaptureSession.on_mouse_up(mut s: CaptureSession, p: pluck.geometry.Point, mods: u32) {
+    s.mouse = p
+    let kind = s.interaction
+    if kind is .Drawing { start } {
+        if s.draft.len() > 0 {
+            if s.draft[0].is_freehand() {
+                let last = s.draft[0].end_point()
+                if std.f64.hypot(p.x - last.x, p.y - last.y) >= 0.2 {
+                    s.draft[0].update_end(p)
+                }
+            } else {
+                let shift = (mods & pluck.config.MOD_SHIFT) != 0
+                let end = pluck.annotation.constrain_endpoint(s.tool, start, p, shift)
+                s.draft[0].update_end(end)
+            }
+            if shape_is_valid(s.draft[0]) {
+                match (try s.draft.pop()) {
+                    .Ok(a) => s.history.push(move a),
+                    .Err(_) => {},
+                }
+            } else {
+                s.draft.clear()
+            }
+        }
+        s.interaction = .None
+        return
+    }
+
+    if kind is .CreatingSelection { start, previous, had_previous } {
+        let _ = start
+        if s.selection.is_committable() {
+            s.has_selection = true
+            if had_previous {
+                // New area: clear annotations from the old selection.
+                s.history.clear()
+                s.draft.clear()
+                clear_text_editor(mut s)
+                s.hint_active = false
+            }
+        } else {
+            s.selection = previous
+            s.has_selection = had_previous
+        }
+        s.interaction = .None
+        return
+    }
+
+    // Moving / resizing end; Cmd+A select-all keeps full selection; nothing else to do.
+    s.interaction = .None
+}
+
+/// Returns the desired cursor kind for the current hover/selection state.
+fn desired_cursor(s: CaptureSession) -> i32 {
+    if s.hover_ann is .Some(_) || s.hover_act is .Some(_) {
+        return CURSOR_ARROW
+    }
+    if s.palette_open {
+        return CURSOR_ARROW
+    }
+    if !s.has_selection {
+        return CURSOR_CROSSHAIR
+    }
+    if s.tool != .None {
+        return CURSOR_CROSSHAIR
+    }
+    if s.hit_handle(s.mouse) is .Some(h) {
+        if h == pluck.geometry.HANDLE_N || h == pluck.geometry.HANDLE_S { return CURSOR_RESIZE_UD }
+        if h == pluck.geometry.HANDLE_E || h == pluck.geometry.HANDLE_W { return CURSOR_RESIZE_LR }
+        return CURSOR_CROSSHAIR
+    }
+    if s.selection.contains_point(s.mouse) {
+        return CURSOR_OPEN_HAND
+    }
+    CURSOR_ARROW
+}
+
+/// Recompute cursor kind; returns true when it changed.
+pub fn CaptureSession.refresh_cursor(mut s: CaptureSession) -> bool {
+    let next = desired_cursor(s)
+    if next == s.cursor { return false }
+    s.cursor = next
+    true
+}
+
+/// Update hover state from the mouse position; returns true if anything changed.
+pub fn CaptureSession.on_mouse_move(mut s: CaptureSession, p: pluck.geometry.Point) -> bool {
+    s.mouse = p
+    if s.interaction is .Drawing { .. } || s.interaction is .CreatingSelection { .. }
+        || s.interaction is .MovingSelection { .. } || s.interaction is .ResizingSelection { .. } {
+        return false
+    }
+    let bounds = s.bounds()
+    let prev_ann = s.hover_ann
+    let prev_act = s.hover_act
+    let prev_sw = s.hover_swatch
+
+    if s.palette_open && s.has_selection {
+        s.hover_swatch = pluck.layout.hit_palette(s.selection, bounds, p)
+        s.hover_ann = .None
+        s.hover_act = .None
+    } else if s.has_selection {
+        match pluck.layout.hit_toolbar(s.selection, bounds, p) {
+            .AnnotationButton(i) => {
+                s.hover_ann = .Some(i)
+                s.hover_act = .None
+                s.hover_swatch = .None
+            }
+            .ActionButton(i) => {
+                s.hover_ann = .None
+                s.hover_act = .Some(i)
+                s.hover_swatch = .None
+            }
+            .None => {
+                s.hover_ann = .None
+                s.hover_act = .None
+                s.hover_swatch = .None
+            }
+        }
+    } else {
+        s.hover_ann = .None
+        s.hover_act = .None
+        s.hover_swatch = .None
+    }
+    s.hover_ann != prev_ann || s.hover_act != prev_act || s.hover_swatch != prev_sw
+}
+
+pub fn CaptureSession.on_key_down(mut s: CaptureSession, key_code: u32, modifiers: u32, move text: str, _now_ms: i64) -> Command {
+    s.hint_active = false
+    let cmd = (modifiers & pluck.config.MOD_CMD) != 0
+    let shift = (modifiers & pluck.config.MOD_SHIFT) != 0
+    let ctrl = (modifiers & pluck.config.MOD_CTRL) != 0
+    let opt = (modifiers & pluck.config.MOD_OPT) != 0
+
+    if s.text_active {
+        if key_code == KEY_ESC && !cmd && !ctrl {
+            clear_text_editor(mut s)
+            return .None
+        }
+        if key_code == KEY_RETURN || key_code == KEY_KEYPAD_ENTER {
+            commit_text(mut s)
+            return .None
+        }
+        if key_code == KEY_DELETE && !cmd && !ctrl {
+            s.text_buf = drop_last_char(s.text_buf)
+            return .None
+        }
+        if !cmd && !ctrl {
+            if text.len() > 0 {
+                s.text_buf.push(text)
+            }
+            return .None
+        }
+        // Command / Control shortcuts fall through while editing.
+    }
+
+    if key_code == KEY_ESC && !cmd && !ctrl {
+        return .Close
+    }
+
+    // macOS uses Command for app shortcuts; accept Control as an alias too.
+    if cmd || ctrl {
+        if key_code == KEY_C && !shift && !opt {
+            return .Copy
+        }
+        if key_code == KEY_S && !shift && !opt {
+            return .Save
+        }
+        if key_code == KEY_Z {
+            if shift {
+                let _ = s.history.redo()
+            } else {
+                let _ = s.history.undo()
+            }
+            return .None
+        }
+        if key_code == KEY_A && !shift && !opt {
+            s.has_selection = true
+            s.selection = s.bounds()
+            s.tool = .None
+            s.palette_open = false
+            s.interaction = .None
+            s.draft.clear()
+            return .None
+        }
+        return .None
+    }
+
+    if !ctrl && !opt {
+        match pluck.annotation.tool_from_key_code(key_code) {
+            .Some(t) => {
+                if t != .None {
+                    s.tool = t
+                    s.draft.clear()
+                    s.interaction = .None
+                    s.palette_open = false
+                }
+            }
+            .None => {}
+        }
+    }
+    .None
+}
+
+/// Clear the session to the empty inactive state.
+pub fn CaptureSession.clear(mut s: CaptureSession) {
+    s.active = false
+    s.full_mode = false
+    s.display_id = 0
+    s.display_w = 0.0
+    s.display_h = 0.0
+    s.scale = 1.0
+    s.pixel_w = 0
+    s.pixel_h = 0
+    s.screenshot.clear()
+    s.dimmed_screen.clear()
+    s.backdrop.clear()
+    s.backdrop_valid = false
+    s.backdrop_selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+    s.frame = pluck.render.Frame.new(0, 0)
+    s.selection = pluck.geometry.Rect.new(0.0, 0.0, 0.0, 0.0)
+    s.has_selection = false
+    s.tool = .None
+    s.color_index = pluck.annotation.DEFAULT_COLOR_INDEX
+    s.stroke_width = pluck.annotation.DEFAULT_STROKE_WIDTH
+    s.highlighter_width = pluck.annotation.DEFAULT_HIGHLIGHTER_WIDTH
+    s.font_size = pluck.annotation.DEFAULT_FONT_SIZE
+    s.history.clear()
+    s.draft.clear()
+    s.interaction = .None
+    clear_text_editor(mut s)
+    s.text_pos = pluck.geometry.Point.new(0.0, 0.0)
+    s.hover_ann = .None
+    s.hover_act = .None
+    s.hover_swatch = .None
+    s.palette_open = false
+    s.hint_active = false
+    s.hint_text = ""
+    s.hint_until_ms = 0
+    s.mouse = pluck.geometry.Point.new(0.0, 0.0)
+    s.cursor = CURSOR_CROSSHAIR
+    s.dirty = false
+}

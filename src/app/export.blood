@@ -1,0 +1,176 @@
+/// Flattening the selection to pixels and exporting via clipboard or NSSavePanel.
+namespace pluck.export
+
+pub struct Flattened {
+    pub w: u32,
+    pub h: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Crop the captured screenshot to the selection and composite committed annotations,
+/// in-progress draft, and active text editor text at full Retina resolution.
+pub fn flatten(s: pluck.session.CaptureSession, font: pluck.font.Font) -> Flattened {
+    let pw = s.pixel_w.to_i64()
+    let ph = s.pixel_h.to_i64()
+    if pw <= 0 || ph <= 0 {
+        return Flattened { w: 0, h: 0, pixels: Vec.new<u8>() }
+    }
+    let sel_px = pluck.geometry.to_pixels(s.selection, s.scale)
+    let x0 = std.num.clamp(sel_px.x, 0i64, pw)
+    let y0 = std.num.clamp(sel_px.y, 0i64, ph)
+    let x1 = std.num.clamp(sel_px.x + sel_px.w, 0i64, pw)
+    let y1 = std.num.clamp(sel_px.y + sel_px.h, 0i64, ph)
+    let w = x1 - x0
+    let h = y1 - y0
+    if w <= 0 || h <= 0 {
+        return Flattened { w: 0, h: 0, pixels: Vec.new<u8>() }
+    }
+    let wu = w.to_u64()
+    let hu = h.to_u64()
+    let row_bytes = wu * 4u64
+    let frame = pluck.render.Frame { w: w.to_u32(), h: h.to_u32(), pixels: Vec.filled<u8>(row_bytes * hu, 0u8) }
+    let src = s.screenshot.view_of()
+    let rows = 0u64
+    while rows < hu {
+        let src_off = ((y0 + rows.to_i64()).to_u64() * pw.to_u64() + x0.to_u64()) * 4u64
+        let dst_off = rows * row_bytes
+        let _ = std.slice.copy_bytes(
+            mut frame.pixels.slice_mut(dst_off, dst_off + row_bytes),
+            src[src_off..src_off + row_bytes],
+        )
+        rows += 1
+    }
+
+    let t = pluck.render.Transform.new(s.scale, x0.to_f64(), y0.to_f64())
+    for a in s.history.undo_stack.view_of() {
+        frame.draw_annotation(font, a, t)
+    }
+    for a in s.draft.view_of() {
+        frame.draw_annotation(font, a, t)
+    }
+    if s.text_active && s.text_buf.trim().len() > 0 {
+        let tmp = pluck.annotation.Annotation.label(s.current_color(), s.font_size, s.text_pos, move s.text_buf.clone())
+        frame.draw_annotation(font, tmp, t)
+    }
+    Flattened { w: w.to_u32(), h: h.to_u32(), pixels: frame.pixels }
+}
+
+fn encode_jpeg_via_bridge(f: Flattened) -> Option<Vec<u8>> needs { macos_ffi.Bridge } {
+    let cap = f.pixels.len() + 65536u64
+    let buf = Vec.filled<u8>(cap, 0u8)
+    let rc = macos_ffi.encode_jpeg(f.pixels.view_of(), f.w, f.h, 0.9, mut buf.slice_mut(0, cap))
+    if rc >= 0 {
+        let n = rc.to_u64()
+        let out = Vec.filled<u8>(n, 0u8)
+        let _ = std.slice.copy_bytes(mut out.slice_mut(0, n), buf.view_of()[0..n])
+        return .Some(out)
+    }
+    // Negative values <= -10 carry the required capacity.
+    if rc <= -10 {
+        let need = (-rc - 10).to_u64()
+        let buf2 = Vec.filled<u8>(need, 0u8)
+        let rc2 = macos_ffi.encode_jpeg(f.pixels.view_of(), f.w, f.h, 0.9, mut buf2.slice_mut(0, need))
+        if rc2 >= 0 {
+            let n2 = rc2.to_u64()
+            let out2 = Vec.filled<u8>(n2, 0u8)
+            let _ = std.slice.copy_bytes(mut out2.slice_mut(0, n2), buf2.view_of()[0..n2])
+            return .Some(out2)
+        }
+    }
+    .None
+}
+
+fn is_jpeg_path(path: str) -> bool {
+    path.ends_with(".jpg") || path.ends_with(".jpeg") || path.ends_with(".JPG") || path.ends_with(".JPEG")
+}
+
+/// Copy the flattened selection to the pasteboard as PNG; shows a HUD toast on success.
+pub fn copy_capture(mut state: pluck.state.State) -> bool needs { macos_ffi.Bridge, std.sys.Stdio } {
+    let flat = flatten(state.capture, state.font)
+    if flat.w == 0 || flat.h == 0 {
+        std.sys.Stdio.eprintln("pluck: nothing to copy")
+        return false
+    }
+    let png = pluck.image.encode.encode_png(flat.w, flat.h, flat.pixels.view_of())
+    if png.len() == 0 {
+        std.sys.Stdio.eprintln("pluck: PNG encoding failed")
+        return false
+    }
+    let rc = macos_ffi.clipboard_write_png(png.view_of())
+    if rc != 0 {
+        std.sys.Stdio.eprintln("pluck: clipboard write failed (code $rc)")
+        return false
+    }
+    macos_ffi.show_toast("Copied to clipboard")
+    true
+}
+
+/// Open NSSavePanel and write PNG or JPEG (chosen by extension). Returns true when saved.
+pub fn save_capture(mut state: pluck.state.State) -> bool needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    let flat = flatten(state.capture, state.font)
+    if flat.w == 0 || flat.h == 0 {
+        std.sys.Stdio.eprintln("pluck: nothing to save")
+        return false
+    }
+
+    let name_buf = Vec.filled<u8>(256u64, 0u8)
+    let name_len = macos_ffi.default_filename(mut name_buf.slice_mut(0, 256))
+    if name_len <= 0 {
+        std.sys.Stdio.eprintln("pluck: could not create default filename")
+        return false
+    }
+    let name_bytes: [u8] = name_buf.view_of()
+    let hint = std.text.from_utf8_slice(name_bytes[0..name_len.to_u64()]) ?? "Pluck.png"
+
+    let path_buf = Vec.filled<u8>(4096u64, 0u8)
+    let path_len = macos_ffi.save_panel(hint, mut path_buf.slice_mut(0, 4096))
+    if path_len == -1 {
+        return false // User cancelled.
+    }
+    if path_len <= 0 {
+        std.sys.Stdio.eprintln("pluck: save panel failed (code $path_len)")
+        return false
+    }
+    let path_bytes: [u8] = path_buf.view_of()
+    let path = std.text.from_utf8_slice(path_bytes[0..path_len.to_u64()]) ?? ""
+    if path.len() == 0 {
+        return false
+    }
+
+    if is_jpeg_path(path) {
+        match encode_jpeg_via_bridge(flat) {
+            .Some(jpeg) => {
+                match (try std.sys.Fs.write(path, jpeg)) {
+                    .Ok(_) => {
+                        macos_ffi.show_toast("Saved")
+                        return true
+                    }
+                    .Err(_) => {
+                        std.sys.Stdio.eprintln("pluck: could not write $path")
+                        return false
+                    }
+                }
+            }
+            .None => {
+                std.sys.Stdio.eprintln("pluck: JPEG encoding failed")
+                return false
+            }
+        }
+    }
+
+    let png = pluck.image.encode.encode_png(flat.w, flat.h, flat.pixels.view_of())
+    if png.len() == 0 {
+        std.sys.Stdio.eprintln("pluck: PNG encoding failed")
+        return false
+    }
+    match (try std.sys.Fs.write(path, png)) {
+        .Ok(_) => {
+            macos_ffi.show_toast("Saved")
+            true
+        }
+        .Err(_) => {
+            std.sys.Stdio.eprintln("pluck: could not write $path")
+            false
+        }
+    }
+}
