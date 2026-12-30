@@ -18,8 +18,11 @@ fi
 
 APP="build/Pluck.app"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp Info.plist "$APP/Contents/Info.plist"
+if [ -f assets/AppIcon.icns ]; then
+    cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+fi
 "$BLOOD" build pluck.main -o "$APP/Contents/MacOS/Pluck"
 
 if command -v codesign >/dev/null 2>&1; then

@@ -2,8 +2,6 @@
 
 A fast, lightweight native macOS screenshot & annotation app inspired by Lightshot, written in [Blood](https://blood-lang.org/) with a thin Objective-C bridge for AppKit / Carbon / ScreenCaptureKit.
 
-The original product plan is in [`plan.md`](plan.md).
-
 ## Features
 
 - **Menu Bar app** (`LSUIElement`, no Dock icon) with a template `camera.viewfinder` status icon.
@@ -27,7 +25,7 @@ The original product plan is in [`plan.md`](plan.md).
 
 ## Install from a release
 
-1. Download `Pluck-0.1.1.dmg` from the GitHub **Releases** page.
+1. Download `Pluck-0.1.3.dmg` from the GitHub **Releases** page.
 2. Open the DMG and **drag Pluck into Applications**. (A `Read Me First.txt` with the same launch steps is included in the DMG.)
 3. Launch **Pluck** from Applications.
    - The build is ad-hoc signed with a stable identifier requirement and is **not notarized with a paid Apple Developer ID**, so Gatekeeper blocks the first launch with **“Pluck” Not Opened — Apple could not verify “Pluck” is free of malware…**. The old right-click → Open shortcut no longer exists on macOS 15+.
@@ -56,7 +54,7 @@ The original product plan is in [`plan.md`](plan.md).
 
 ```sh
 make check          # blood check
-make test           # blood test (51 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
+make test           # blood test (53 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
 make app            # builds build/Pluck.app (binary + Info.plist + stable-identity ad-hoc signature)
 make dmg            # builds dist/Pluck-<version>.dmg (drag-to-Applications installer with Read Me First.txt)
 open build/Pluck.app
@@ -109,8 +107,11 @@ The smoke modes use the real NSWindow/Carbon/clipboard paths with synthetic even
 pluck/
 ├── package.blood                 # root package "pluck" (entry pluck.main)
 ├── workspace.blood               # members: [".", "packages/*"]
-├── Info.plist                    # LSUIElement, com.pluck.app, macOS metadata
+├── Info.plist                    # LSUIElement, com.pluck.app, macOS metadata, AppIcon
 ├── Makefile / scripts/build_app.sh
+├── assets/
+│   ├── AppIcon.icns              # generated app icon bundled into Pluck.app
+│   └── AppIcon.png               # 1024px preview of the icon
 ├── src/
 │   ├── main.blood                # boots config, bridge, event loop, env-gated test modes
 │   ├── app/
@@ -137,7 +138,9 @@ pluck/
 ├── packages/macos_ffi/           # the only place with FFI / Objective-C
 │   ├── native/macos_bridge.m     # AppKit/Carbon/ScreenCaptureKit/ImageIO bridge + event queue
 │   └── src/macos_ffi.blood       # typed Blood bindings & wrappers
-└── tools/gen_font.m              # regenerates src/core/font_data.blood
+├── tools/
+│   ├── gen_icon.swift            # regenerates assets/AppIcon.icns (`make icon`)
+│   └── gen_font.m                # regenerates src/core/font_data.blood
 ```
 
 ### Design notes
