@@ -1175,6 +1175,9 @@ static void pluck_ensure_overlay_window(NSRect frame) {
         window.hidesOnDeactivate = NO;
         window.acceptsMouseMovedEvents = YES;
         window.movableByWindowBackground = NO;
+        // The overlay shows the screen as it already looks, so AppKit's default zoom when a
+        // window appears would read as the whole screen scaling up.
+        window.animationBehavior = NSWindowAnimationBehaviorNone;
 
         PluckOverlayView *view = [[PluckOverlayView alloc] initWithFrame:NSMakeRect(0, 0, frame.size.width, frame.size.height)];
         view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
@@ -1214,6 +1217,12 @@ int pluck_overlay_open(const uint8_t *pixels, size_t len, int32_t width, int32_t
         pluck_ensure_overlay_window(frame);
         g_overlay_cursor = [NSCursor crosshairCursor];
 
+        // Fill the window while it is still hidden, so it never appears empty (black).
+        pluck_surfaces_release();
+        const int32_t all[4] = { 0, 0, width, height };
+        int rc = pluck_present_pixels(pixels, len, width, height, all, 1);
+        if (rc != 0) return rc;
+
         [NSApp activateIgnoringOtherApps:YES];
         [g_overlay_window makeKeyAndOrderFront:nil];
         [g_overlay_window makeKeyWindow];
@@ -1224,13 +1233,6 @@ int pluck_overlay_open(const uint8_t *pixels, size_t len, int32_t width, int32_t
         NSInteger fps = screen.maximumFramesPerSecond;
         g_frame_interval_ms = 1000.0 / (double)(fps > 0 ? fps : 60) - 1.0;
 
-        pluck_surfaces_release();
-        const int32_t all[4] = { 0, 0, width, height };
-        int rc = pluck_present_pixels(pixels, len, width, height, all, 1);
-        if (rc != 0) {
-            [g_overlay_window orderOut:nil];
-            return rc;
-        }
         return 0;
     }
 }
