@@ -12,7 +12,9 @@ A small native macOS menu bar app, inspired by Lightshot and written in [Blood](
 
 macOS 15+ · Apple Silicon
 
-<img src="docs/images/annotate.png" width="820" alt="Pluck's capture overlay: a selected chart annotated with an arrow, a box, text and a highlight, next to the drawing toolbar">
+<a href="promo/pluck-intro.mp4"><img src="docs/images/intro.webp" width="820" alt="Pluck intro: a chart is selected, annotated with a highlight, box, arrow and text, copied, then pasted into a chat"></a>
+
+<sub><a href="promo/pluck-intro.mp4">▶ Watch it with sound</a> (27 seconds)</sub>
 
 </div>
 
@@ -33,6 +35,12 @@ macOS 15+ · Apple Silicon
 - **Ready when you log in.** Pluck starts at login by default. You can turn this off in Settings.
 
 ## Screenshots
+
+<div align="center">
+
+<img src="docs/images/annotate.png" width="820" alt="Pluck's capture overlay: a selected chart annotated with an arrow, a box, text and a highlight, next to the drawing toolbar">
+
+</div>
 
 | Select an area | Pick a color |
 |:---:|:---:|
