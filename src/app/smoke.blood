@@ -65,7 +65,7 @@ pub fn run(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys.Fs, s
 
     // Reset to defaults.
     send(mut state, macos_ffi.EV_SETTINGS_RESET, 0, 0, 0)
-    report("reset restores defaults", state.config == pluck.config.Config.default())
+    report("reset restores defaults", state.config == pluck.config.reset_shortcuts(state.config))
     let text2 = std.sys.Fs.read_text(state.config_path) ?? ""
     report("defaults persisted", text2.contains("\"key_code\":122"))
 

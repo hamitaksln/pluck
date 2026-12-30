@@ -11,7 +11,7 @@ Package {
             c_sources: ["native/macos_bridge.m"]
             include_dirs: ["native"]
             c_flags: ["-std=c11", "-O2", "-fobjc-arc", "-Wall", "-Wextra", "-Wno-deprecated-declarations"]
-            frameworks: ["Cocoa", "Carbon", "CoreGraphics", "ScreenCaptureKit", "UniformTypeIdentifiers", "QuartzCore", "ImageIO", "IOSurface"]
+            frameworks: ["Cocoa", "Carbon", "CoreGraphics", "ScreenCaptureKit", "UniformTypeIdentifiers", "QuartzCore", "ImageIO", "IOSurface", "ServiceManagement"]
         }
     }
 }

@@ -45,6 +45,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
                 let _ = macos_ffi.permission_request()
                 std.sys.Stdio.eprintln("pluck: screen recording permission requested; use System Settings → Privacy & Security → Screen & System Audio Recording to allow Pluck.")
             }
+            pluck.state.init_login_item(mut state)
             while state.running {
                 pluck.overlay.loop_step(mut state)
             }

@@ -16,7 +16,7 @@ How to build, test and find your way around the code. For installing and using t
 
 ```sh
 make check          # blood check
-make test           # blood test (54 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
+make test           # blood test (56 tests: geometry, layout, config, annotations, history, renderer, PNG, JPEG bridge, flatten)
 make app            # builds build/Pluck.app (binary + Info.plist + stable-identity ad-hoc signature)
 make dmg            # builds dist/Pluck-<version>.dmg (drag-to-Applications installer with Read Me First.txt)
 open build/Pluck.app
@@ -91,6 +91,7 @@ pluck/
 
 ### Design notes
 
+- **Launch at login** uses `SMAppService.mainApp`. macOS holds the on/off state and Settings reads it live. The first run from an Applications folder turns it on once and records `login_item_initialized` in `config.json`, so an opt-out sticks. Dev builds and copies run from the disk image never enable it on their own.
 - **Blood drives the main loop** (`blood build` native): `pluck_pump` waits briefly for AppKit/Carbon events, and all callbacks enqueue flat `PluckEvent`s that Blood drains. No Objective-C callbacks re-enter Blood.
 - **Logical points vs backing pixels**: all selection, annotation, layout and hit-test math is in logical points (top-left origin); scaling happens only when rendering/flattening to the Retina pixel buffer.
 - **UI chrome vs exported image**: the on-screen framebuffer contains dim/border/handles/toolbars for the user; flattening re-crops the original screenshot and re-draws committed annotations (and active text/draft) onto a fresh buffer, so the exported image has no UI chrome and is pixel-identical to the annotation rendering.

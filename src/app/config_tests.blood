@@ -88,8 +88,30 @@ test "config JSON round-trips" {
     let custom = pluck.config.Config {
         selected: pluck.config.Shortcut.new(pluck.config.MOD_CMD, 1),
         full: pluck.config.Shortcut.new(pluck.config.MOD_OPT, 19),
+        login_item_initialized: true,
     }
     assert pluck.config.decode_config(pluck.config.encode_config(custom)) == custom
+}
+
+test "config from before launch at login keeps its shortcuts" {
+    let old = "{\"selected\":{\"modifiers\":8,\"key_code\":1},\"full\":{\"modifiers\":1,\"key_code\":120}}"
+    let cfg = pluck.config.decode_config(old)
+    assert cfg.selected == pluck.config.Shortcut.new(pluck.config.MOD_CMD, 1)
+    assert !cfg.login_item_initialized
+}
+
+test "changing or resetting shortcuts keeps the login item flag" {
+    let base = pluck.config.Config.default()
+    let cfg = pluck.config.Config { selected: base.selected, full: base.full, login_item_initialized: true }
+    for slot in [1u8, 2u8] {
+        match pluck.config.try_assign(cfg, slot, pluck.config.Shortcut.new(pluck.config.MOD_CMD, 1)) {
+            .Updated(next) => {
+                assert next.login_item_initialized
+                assert pluck.config.reset_shortcuts(next) == cfg
+            }
+            .Rejected(_) => assert false,
+        }
+    }
 }
 
 test "malformed or invalid config falls back to defaults" {
@@ -111,6 +133,7 @@ test "config persists through MemFs" {
         let cfg = pluck.config.Config {
             selected: pluck.config.Shortcut.new(pluck.config.MOD_CMD | pluck.config.MOD_SHIFT, 1),
             full: pluck.config.Shortcut.new(pluck.config.MOD_CTRL, 19),
+            login_item_initialized: true,
         }
         pluck.config.save_to(path, cfg)?
         let loaded = pluck.config.load_from(path)

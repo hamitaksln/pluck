@@ -12,6 +12,7 @@ pub enum Action {
     SettingsCancel { slot: u8 },
     SettingsReset,
     SettingsClosed,
+    SettingsLoginItem { enabled: bool },
 }
 
 pub fn from_event(ev: macos_ffi.Event) -> Option<Action> {
@@ -29,6 +30,7 @@ pub fn from_event(ev: macos_ffi.Event) -> Option<Action> {
         7 => .Some(Action.SettingsCancel { slot: ev.a.to_u8() }),
         8 => .Some(Action.SettingsReset),
         9 => .Some(Action.SettingsClosed),
+        10 => .Some(Action.SettingsLoginItem { enabled: ev.a != 0 }),
         _ => .None,
     }
 }

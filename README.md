@@ -30,6 +30,7 @@ macOS 15+ · Apple Silicon
 - **Copy or save.** Copy to the clipboard, or save as PNG or JPEG.
 - **Set your own hotkeys.** They work from any app and need no Accessibility permission.
 - **Stays out of the way.** Pluck lives in the menu bar, with no Dock icon.
+- **Ready when you log in.** Pluck starts at login by default. You can turn this off in Settings.
 
 ## Screenshots
 
@@ -43,7 +44,7 @@ macOS 15+ · Apple Silicon
 
 **Choose your own hotkeys**
 
-<img src="docs/images/settings.png" width="440" alt="Settings window with shortcuts for Capture Selected Area and Capture Full Area">
+<img src="docs/images/settings.png" width="440" alt="Settings window with shortcuts for Capture Selected Area and Capture Full Area, and a Launch Pluck at login checkbox">
 
 </div>
 

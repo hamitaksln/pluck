@@ -64,6 +64,20 @@ fn set_warning(mut state: State, move message: str) needs { macos_ffi.Bridge } {
     macos_ffi.settings_set_warning(state.warning)
 }
 
+/// Turn on launch at login the first time an installed copy runs. Never repeated, so
+/// switching it off in Pluck or in System Settings sticks.
+pub fn init_login_item(mut state: State) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio } {
+    if state.config.login_item_initialized || !macos_ffi.login_item_can_auto_enable() { return }
+    if macos_ffi.login_item_set(true) == macos_ffi.LOGIN_ITEM_ERROR {
+        std.sys.Stdio.eprintln("pluck: warning: could not enable launch at login")
+        return
+    }
+    state.config.login_item_initialized = true
+    if persist(state) is .Some(msg) {
+        std.sys.Stdio.eprintln("pluck: warning: $msg")
+    }
+}
+
 /// Apply a user action, updating state and calling the macOS bridge as needed.
 pub fn dispatch(mut state: State, action: pluck.actions.Action) needs { macos_ffi.Bridge, std.sys.Fs, std.sys.Stdio, std.sys.Env } {
     match action {
@@ -134,7 +148,7 @@ pub fn dispatch(mut state: State, action: pluck.actions.Action) needs { macos_ff
             state.warning = ""
         }
         .SettingsReset => {
-            state.config = pluck.config.Config.default()
+            state.config = pluck.config.reset_shortcuts(state.config)
             state.recording = 0
             macos_ffi.settings_set_recording(0)
             let status = apply_shortcuts(state)
@@ -145,6 +159,27 @@ pub fn dispatch(mut state: State, action: pluck.actions.Action) needs { macos_ff
                 set_warning(mut state, move msg)
             } else {
                 match save_msg {
+                    .Some(msg) => set_warning(mut state, move msg),
+                    .None => {
+                        macos_ffi.settings_set_warning("")
+                        state.warning = ""
+                    }
+                }
+            }
+        }
+        .SettingsLoginItem { enabled } => {
+            let status = macos_ffi.login_item_set(enabled)
+            if status == macos_ffi.LOGIN_ITEM_ERROR {
+                let msg = "macOS could not change this. Move Pluck to Applications and try again."
+                set_warning(mut state, move msg)
+            } else if enabled && status == macos_ffi.LOGIN_ITEM_NEEDS_APPROVAL {
+                let msg = "Turn on Pluck in System Settings → General → Login Items."
+                set_warning(mut state, move msg)
+                macos_ffi.open_login_item_settings()
+            } else {
+                // An explicit choice also counts as initialized, so it is never overridden.
+                state.config.login_item_initialized = true
+                match persist(state) {
                     .Some(msg) => set_warning(mut state, move msg),
                     .None => {
                         macos_ffi.settings_set_warning("")

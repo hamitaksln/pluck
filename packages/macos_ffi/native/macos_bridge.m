@@ -13,6 +13,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
 #import <IOSurface/IOSurface.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <stdint.h>
 #import <stddef.h>
 #import <string.h>
@@ -32,6 +33,7 @@ enum {
     PLUCK_EV_SETTINGS_CANCEL = 7,
     PLUCK_EV_SETTINGS_RESET = 8,
     PLUCK_EV_SETTINGS_CLOSED = 9,
+    PLUCK_EV_SETTINGS_LOGIN_ITEM = 10,
     PLUCK_EV_OVERLAY_MOUSE_DOWN = 20,
     PLUCK_EV_OVERLAY_MOUSE_DRAG = 21,
     PLUCK_EV_OVERLAY_MOUSE_UP = 22,
@@ -134,6 +136,26 @@ static UInt32 pluck_mods_to_carbon(uint32_t mods) {
     if (mods & PLUCK_MOD_OPT) c |= optionKey;
     if (mods & PLUCK_MOD_CMD) c |= cmdKey;
     return c;
+}
+
+// ---------------------------------------------------------------------------
+// Login item (launch at login)
+// ---------------------------------------------------------------------------
+
+enum {
+    PLUCK_LOGIN_ITEM_ERROR = -1,
+    PLUCK_LOGIN_ITEM_OFF = 0,
+    PLUCK_LOGIN_ITEM_ON = 1,
+    PLUCK_LOGIN_ITEM_NEEDS_APPROVAL = 2,
+};
+
+// macOS owns this setting (it can also be changed in System Settings), so always ask it.
+static int pluck_login_item_status(void) {
+    switch ([SMAppService mainAppService].status) {
+        case SMAppServiceStatusEnabled: return PLUCK_LOGIN_ITEM_ON;
+        case SMAppServiceStatusRequiresApproval: return PLUCK_LOGIN_ITEM_NEEDS_APPROVAL;
+        default: return PLUCK_LOGIN_ITEM_OFF;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -272,6 +294,7 @@ static OSStatus pluck_hotkey_callback(EventHandlerCallRef nextHandler, EventRef 
 @property (nonatomic, strong) PluckRecorderView *selectedRecorder;
 @property (nonatomic, strong) PluckRecorderView *fullRecorder;
 @property (nonatomic, strong) NSTextField *warningLabel;
+@property (nonatomic, strong) NSButton *loginItemCheckbox;
 @end
 
 @implementation PluckController
@@ -387,6 +410,27 @@ static OSStatus pluck_hotkey_callback(EventHandlerCallRef nextHandler, EventRef 
     pluck_push_event(PLUCK_EV_SETTINGS_RESET, 0, 0, 0, 0, 0);
 }
 
+- (void)settingsLoginItemClicked:(id)sender {
+    (void)sender;
+    BOOL on = self.loginItemCheckbox.state == NSControlStateValueOn;
+    pluck_push_event(PLUCK_EV_SETTINGS_LOGIN_ITEM, on ? 1 : 0, 0, 0, 0, 0);
+}
+
+- (void)refreshLoginItem {
+    self.loginItemCheckbox.state = pluck_login_item_status() == PLUCK_LOGIN_ITEM_ON
+        ? NSControlStateValueOn : NSControlStateValueOff;
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    if (notification.object != self.settingsWindow) return;
+    // The user may be coming back from approving Pluck in System Settings.
+    NSControlStateValue before = self.loginItemCheckbox.state;
+    [self refreshLoginItem];
+    if (before == NSControlStateValueOff && self.loginItemCheckbox.state == NSControlStateValueOn) {
+        [self setWarning:@""];
+    }
+}
+
 - (void)settingsDoneClicked:(id)sender {
     (void)sender;
     [self.settingsWindow close];
@@ -411,7 +455,7 @@ static OSStatus pluck_hotkey_callback(EventHandlerCallRef nextHandler, EventRef 
 - (void)ensureSettingsWindow {
     if (self.settingsWindow != nil) return;
 
-    NSRect contentRect = NSMakeRect(0, 0, 440, 240);
+    NSRect contentRect = NSMakeRect(0, 0, 440, 296);
     NSWindow *window = [[NSWindow alloc] initWithContentRect:contentRect
                                                    styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable)
                                                      backing:NSBackingStoreBuffered
@@ -424,38 +468,48 @@ static OSStatus pluck_hotkey_callback(EventHandlerCallRef nextHandler, EventRef 
     NSView *content = window.contentView;
 
     NSTextField *title = [self makeLabel:@"Keyboard Shortcuts"
-                                   frame:NSMakeRect(24, 198, 392, 22)
+                                   frame:NSMakeRect(24, 254, 392, 22)
                                     font:[NSFont systemFontOfSize:15.0 weight:NSFontWeightSemibold]
                                    color:[NSColor labelColor]];
     [content addSubview:title];
 
     NSTextField *subtitle = [self makeLabel:@"Click a shortcut, then press a new key combination. Press Esc to cancel."
-                                      frame:NSMakeRect(24, 176, 392, 16)
+                                      frame:NSMakeRect(24, 232, 392, 16)
                                        font:[NSFont systemFontOfSize:11.0]
                                       color:[NSColor secondaryLabelColor]];
     [content addSubview:subtitle];
 
     NSTextField *selLabel = [self makeLabel:@"Capture Selected Area"
-                                      frame:NSMakeRect(24, 130, 186, 20)
+                                      frame:NSMakeRect(24, 186, 186, 20)
                                        font:[NSFont systemFontOfSize:13.0]
                                       color:[NSColor labelColor]];
     [content addSubview:selLabel];
 
-    self.selectedRecorder = [[PluckRecorderView alloc] initWithFrame:NSMakeRect(220, 124, 196, 32)];
+    self.selectedRecorder = [[PluckRecorderView alloc] initWithFrame:NSMakeRect(220, 180, 196, 32)];
     self.selectedRecorder.slot = 1;
     self.selectedRecorder.shortcutText = @"";
     [content addSubview:self.selectedRecorder];
 
     NSTextField *fullLabel = [self makeLabel:@"Capture Full Area"
-                                       frame:NSMakeRect(24, 90, 186, 20)
+                                       frame:NSMakeRect(24, 146, 186, 20)
                                         font:[NSFont systemFontOfSize:13.0]
                                        color:[NSColor labelColor]];
     [content addSubview:fullLabel];
 
-    self.fullRecorder = [[PluckRecorderView alloc] initWithFrame:NSMakeRect(220, 84, 196, 32)];
+    self.fullRecorder = [[PluckRecorderView alloc] initWithFrame:NSMakeRect(220, 140, 196, 32)];
     self.fullRecorder.slot = 2;
     self.fullRecorder.shortcutText = @"";
     [content addSubview:self.fullRecorder];
+
+    NSBox *separator = [[NSBox alloc] initWithFrame:NSMakeRect(24, 122, 392, 1)];
+    separator.boxType = NSBoxSeparator;
+    [content addSubview:separator];
+
+    self.loginItemCheckbox = [NSButton checkboxWithTitle:@"Launch Pluck at login"
+                                                  target:self
+                                                  action:@selector(settingsLoginItemClicked:)];
+    self.loginItemCheckbox.frame = NSMakeRect(24, 88, 392, 20);
+    [content addSubview:self.loginItemCheckbox];
 
     self.warningLabel = [self makeLabel:@""
                                   frame:NSMakeRect(24, 56, 392, 18)
@@ -464,7 +518,7 @@ static OSStatus pluck_hotkey_callback(EventHandlerCallRef nextHandler, EventRef 
     self.warningLabel.hidden = YES;
     [content addSubview:self.warningLabel];
 
-    NSButton *resetButton = [NSButton buttonWithTitle:@"Reset to Defaults"
+    NSButton *resetButton = [NSButton buttonWithTitle:@"Reset Shortcuts"
                                                target:self
                                                action:@selector(settingsResetClicked:)];
     resetButton.frame = NSMakeRect(24, 16, 160, 30);
@@ -483,6 +537,7 @@ static OSStatus pluck_hotkey_callback(EventHandlerCallRef nextHandler, EventRef 
 
 - (void)showSettings {
     [self ensureSettingsWindow];
+    [self refreshLoginItem];
     [NSApp activateIgnoringOtherApps:YES];
     [self.settingsWindow makeKeyAndOrderFront:nil];
 }
@@ -1588,6 +1643,44 @@ void pluck_settings_set_recording(int32_t slot) {
     @autoreleasepool {
         [g_controller setRecordingSlot:(NSInteger)slot];
     }
+}
+
+// Returns the resulting PLUCK_LOGIN_ITEM_* status and syncs the Settings checkbox to it.
+int pluck_login_item_set(int32_t enabled) {
+    @autoreleasepool {
+        SMAppService *service = [SMAppService mainAppService];
+        int status = pluck_login_item_status();
+        NSError *error = nil;
+        BOOL ok = YES;
+        if (enabled && status != PLUCK_LOGIN_ITEM_ON) {
+            ok = [service registerAndReturnError:&error];
+        } else if (!enabled && status != PLUCK_LOGIN_ITEM_OFF) {
+            ok = [service unregisterAndReturnError:&error];
+        }
+        status = pluck_login_item_status();
+        // Registering reports an error when the user has switched Pluck off in System
+        // Settings; that case is "needs approval", not a failure.
+        if (!ok && !(enabled && status == PLUCK_LOGIN_ITEM_NEEDS_APPROVAL)) {
+            NSLog(@"pluck: login item change failed: %@", error);
+            status = PLUCK_LOGIN_ITEM_ERROR;
+        }
+        [g_controller refreshLoginItem];
+        return status;
+    }
+}
+
+int pluck_login_item_can_auto_enable(void) {
+    @autoreleasepool {
+        NSString *path = [NSBundle mainBundle].bundlePath;
+        if (![path.pathExtension isEqualToString:@"app"]) return 0;
+        NSString *userApps = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"];
+        return ([path hasPrefix:@"/Applications/"] ||
+                [path hasPrefix:[userApps stringByAppendingString:@"/"]]) ? 1 : 0;
+    }
+}
+
+void pluck_open_login_item_settings(void) {
+    [SMAppService openSystemSettingsLoginItems];
 }
 
 int pluck_permission_status(void) {

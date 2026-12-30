@@ -39,12 +39,19 @@ pub const EV_SETTINGS_KEY: i32 = 6
 pub const EV_SETTINGS_CANCEL: i32 = 7
 pub const EV_SETTINGS_RESET: i32 = 8
 pub const EV_SETTINGS_CLOSED: i32 = 9
+pub const EV_SETTINGS_LOGIN_ITEM: i32 = 10
 pub const EV_OVERLAY_MOUSE_DOWN: i32 = 20
 pub const EV_OVERLAY_MOUSE_DRAG: i32 = 21
 pub const EV_OVERLAY_MOUSE_UP: i32 = 22
 pub const EV_OVERLAY_MOUSE_MOVE: i32 = 23
 pub const EV_OVERLAY_SCROLL: i32 = 24
 pub const EV_OVERLAY_KEY_DOWN: i32 = 25
+
+// Login item status (must match macos_bridge.m).
+pub const LOGIN_ITEM_ERROR: i32 = -1
+pub const LOGIN_ITEM_OFF: i32 = 0
+pub const LOGIN_ITEM_ON: i32 = 1
+pub const LOGIN_ITEM_NEEDS_APPROVAL: i32 = 2
 
 // Canonical modifier bits (must match macos_bridge.m and pluck.config).
 pub const MOD_SHIFT: u32 = 1
@@ -68,6 +75,9 @@ pub extern service Bridge {
     fn settings_show() = "pluck_settings_show"
     fn settings_set_warning(message: [u8]) = "pluck_settings_set_warning"
     fn settings_set_recording(slot: i32) = "pluck_settings_set_recording"
+    fn login_item_set(enabled: i32) -> i32 = "pluck_login_item_set"
+    fn login_item_can_auto_enable() -> i32 = "pluck_login_item_can_auto_enable"
+    fn open_login_item_settings() = "pluck_open_login_item_settings"
     fn permission_status() -> i32 = "pluck_permission_status"
     fn permission_request() -> i32 = "pluck_permission_request"
     fn open_permission_settings() = "pluck_open_permission_settings"
@@ -149,6 +159,21 @@ pub fn settings_set_warning(message: str) needs { Bridge } {
 
 pub fn settings_set_recording(slot: u8) needs { Bridge } {
     Bridge.settings_set_recording(slot.to_i32())
+}
+
+/// Add or remove Pluck from the macOS login items. Returns the resulting `LOGIN_ITEM_*` status.
+pub fn login_item_set(enabled: bool) -> i32 needs { Bridge } {
+    let on: i32 = if enabled { 1 } else { 0 }
+    Bridge.login_item_set(on)
+}
+
+/// True only for an installed copy (in an Applications folder), not a disk image or dev build.
+pub fn login_item_can_auto_enable() -> bool needs { Bridge } {
+    Bridge.login_item_can_auto_enable() != 0
+}
+
+pub fn open_login_item_settings() needs { Bridge } {
+    Bridge.open_login_item_settings()
 }
 
 pub fn permission_status() -> bool needs { Bridge } {

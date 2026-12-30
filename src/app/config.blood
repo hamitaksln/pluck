@@ -26,6 +26,9 @@ pub struct Shortcut {
 pub struct Config {
     pub selected: Shortcut = Shortcut {},
     pub full: Shortcut = Shortcut {},
+    /// Whether Pluck has already turned on "launch at login" by default. The on/off
+    /// state itself lives in macOS; this only stops us re-enabling it after an opt-out.
+    pub login_item_initialized: bool = false,
 }
 
 pub fn Shortcut.new(modifiers: u32, key_code: u32) -> Shortcut {
@@ -36,6 +39,7 @@ pub fn Config.default() -> Config {
     Config {
         selected: Shortcut.new(MOD_SHIFT, KEY_F1),
         full: Shortcut.new(MOD_SHIFT, KEY_F2),
+        login_item_initialized: false,
     }
 }
 
@@ -201,11 +205,21 @@ pub fn try_assign(cfg: Config, slot: u8, sc: Shortcut) -> AssignOutcome {
         return .Rejected(msg)
     }
     let next = if slot == 1 {
-        Config { selected: sc, full: cfg.full }
+        Config { selected: sc, full: cfg.full, login_item_initialized: cfg.login_item_initialized }
     } else {
-        Config { selected: cfg.selected, full: sc }
+        Config { selected: cfg.selected, full: sc, login_item_initialized: cfg.login_item_initialized }
     }
     .Updated(next)
+}
+
+/// Restore the default shortcuts, leaving everything else as it is.
+pub fn reset_shortcuts(cfg: Config) -> Config {
+    let defaults = Config.default()
+    Config {
+        selected: defaults.selected,
+        full: defaults.full,
+        login_item_initialized: cfg.login_item_initialized,
+    }
 }
 
 /// Validate a whole config (used when loading from disk).
