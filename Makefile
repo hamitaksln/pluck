@@ -12,7 +12,7 @@ endif
 BIN := build/Pluck
 APP := build/Pluck.app
 
-.PHONY: check test lint build app dmg run preview smoke overlay-smoke real-capture capture-probe clean
+.PHONY: check test lint build icon app dmg run preview smoke overlay-smoke real-capture capture-probe clean
 
 check:
 	$(BLOOD) check
@@ -26,6 +26,10 @@ lint:
 build:
 	mkdir -p build
 	$(BLOOD) build pluck.main -o $(BIN)
+
+# Regenerate assets/AppIcon.icns and assets/AppIcon.png from tools/gen_icon.swift
+icon:
+	swift tools/gen_icon.swift
 
 app:
 	./scripts/build_app.sh
