@@ -25,7 +25,7 @@ A fast, lightweight native macOS screenshot & annotation app inspired by Lightsh
 
 ## Install from a release
 
-1. Download `Pluck-0.1.3.dmg` from the GitHub **Releases** page.
+1. Download `Pluck-0.1.4.dmg` from the GitHub **Releases** page.
 2. Open the DMG and **drag Pluck into Applications**. (A `Read Me First.txt` with the same launch steps is included in the DMG.)
 3. Launch **Pluck** from Applications.
    - The build is ad-hoc signed with a stable identifier requirement and is **not notarized with a paid Apple Developer ID**, so Gatekeeper blocks the first launch with **“Pluck” Not Opened — Apple could not verify “Pluck” is free of malware…**. The old right-click → Open shortcut no longer exists on macOS 15+.
