@@ -230,7 +230,9 @@ pub fn loop_step(mut state: pluck.state.State) needs { macos_ffi.Bridge, std.sys
     } else if state.capture.active && state.capture.hint_active {
         8
     } else {
-        32
+        // Nothing is scheduled, and any input or queued event ends the wait early, so this only
+        // sets how often an idle Pluck wakes the CPU.
+        1000
     }
     macos_ffi.pump(wait_ms)
 }

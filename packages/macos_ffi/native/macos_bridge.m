@@ -68,6 +68,24 @@ enum {
 static PluckEvent g_queue[PLUCK_QUEUE_CAP];
 static int g_queue_head = 0;
 static int g_queue_len = 0;
+static BOOL g_pump_waiting = NO;    // Main thread is blocked in pluck_pump's timed wait.
+
+// Carbon hotkey and AppKit callbacks can run inside the wait without ending it, so queueing
+// an event posts a no-op NSEvent that does. This is what lets the idle wait be long.
+static void pluck_wake_pump(void) {
+    if (!g_pump_waiting) return;
+    g_pump_waiting = NO;
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                        location:NSZeroPoint
+                                   modifierFlags:0
+                                       timestamp:0
+                                    windowNumber:0
+                                         context:nil
+                                         subtype:0
+                                           data1:0
+                                           data2:0]
+             atStart:YES];
+}
 
 static void pluck_push_event_full(int32_t kind, int32_t a, int64_t b, int64_t c, int64_t d, int64_t e,
                                   double x, double y, double dx, double dy,
@@ -96,6 +114,7 @@ static void pluck_push_event_full(int32_t kind, int32_t a, int64_t b, int64_t c,
         ev->text_len = (int32_t)text_len;
     }
     g_queue_len += 1;
+    pluck_wake_pump();
 }
 
 static void pluck_push_event(int32_t kind, int32_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
@@ -1350,7 +1369,35 @@ void pluck_debug_post_key(int32_t key_code, const uint8_t *chars, size_t len, ui
 // Clipboard, save panel, image encoding, HUD toast
 // ---------------------------------------------------------------------------
 
-int pluck_clipboard_write_png(const uint8_t *png, size_t len) {
+// TIFF for apps that do not read PNG, encoded straight from the pixels rather than by decoding
+// the PNG again. `pixels` only has to stay valid for the duration of the call.
+static NSData *pluck_tiff_from_pixels(const uint8_t *pixels, size_t len, int32_t width, int32_t height) {
+    if (pixels == NULL || width <= 0 || height <= 0) return nil;
+    size_t need = (size_t)width * (size_t)height * 4u;
+    if (len < need) return nil;
+    CGDataProviderRef provider = CGDataProviderCreateWithData(NULL, pixels, need, NULL);
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGImageRef image = CGImageCreate((size_t)width, (size_t)height, 8, 32, (size_t)width * 4u, cs,
+                                     kCGImageAlphaNoneSkipLast | kCGBitmapByteOrder32Big,
+                                     provider, NULL, false, kCGRenderingIntentDefault);
+    CGDataProviderRelease(provider);
+    CGColorSpaceRelease(cs);
+    if (image == NULL) return nil;
+    NSMutableData *data = [NSMutableData data];
+    CGImageDestinationRef dest = CGImageDestinationCreateWithData((__bridge CFMutableDataRef)data,
+                                                                  CFSTR("public.tiff"), 1, NULL);
+    BOOL ok = NO;
+    if (dest != NULL) {
+        CGImageDestinationAddImage(dest, image, NULL);
+        ok = CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+    }
+    CGImageRelease(image);
+    return ok ? data : nil;
+}
+
+int pluck_clipboard_write_image(const uint8_t *png, size_t len, const uint8_t *pixels, size_t pixels_len,
+                                int32_t width, int32_t height) {
     @autoreleasepool {
         if (png == NULL || len == 0) return -1;
         NSData *data = [NSData dataWithBytes:png length:len];
@@ -1358,11 +1405,8 @@ int pluck_clipboard_write_png(const uint8_t *png, size_t len) {
         NSPasteboard *pb = [NSPasteboard generalPasteboard];
         [pb clearContents];
         BOOL ok = [pb setData:data forType:NSPasteboardTypePNG];
-        NSImage *img = [[NSImage alloc] initWithData:data];
-        if (img != nil) {
-            NSData *tiff = [img TIFFRepresentation];
-            if (tiff != nil) [pb setData:tiff forType:NSPasteboardTypeTIFF];
-        }
+        NSData *tiff = pluck_tiff_from_pixels(pixels, pixels_len, width, height);
+        if (tiff != nil) [pb setData:tiff forType:NSPasteboardTypeTIFF];
         return ok ? 0 : -3;
     }
 }
@@ -1598,10 +1642,12 @@ void pluck_pump(int32_t timeout_ms) {
         NSDate *limit = (timeout_ms <= 0)
             ? [NSDate distantPast]
             : [NSDate dateWithTimeIntervalSinceNow:(double)timeout_ms / 1000.0];
+        g_pump_waiting = timeout_ms > 0;
         NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
                                             untilDate:limit
                                                inMode:NSDefaultRunLoopMode
                                               dequeue:YES];
+        g_pump_waiting = NO;
         if (event != nil) {
             [NSApp sendEvent:event];
             while ((event = [NSApp nextEventMatchingMask:NSEventMaskAny
