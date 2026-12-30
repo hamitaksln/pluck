@@ -5,6 +5,16 @@ namespace pluck.preview
 const PREVIEW_W: f64 = 900.0;
 const PREVIEW_H: f64 = 580.0;
 
+fn rgb(r: u8, g: u8, b: u8) -> pluck.annotation.Rgba {
+    pluck.annotation.Rgba { r: r, g: g, b: b, a: 255 }
+}
+
+fn card(mut f: pluck.render.Frame, scale: f64, x: f64, y: f64, w: f64, h: f64, radius: f64, c: pluck.annotation.Rgba) {
+    let r = pluck.geometry.Rect.new(x * scale, y * scale, w * scale, h * scale)
+    f.fill_rounded(r, radius * scale, c)
+}
+
+/// A fake desktop with one app window, so the overlay has believable content to capture.
 fn make_screenshot(font: pluck.font.Font, pw: u32, ph: u32, scale: f64) -> Vec<u8> {
     let f = pluck.render.Frame.new(pw, ph)
     let wf = pw.to_f64()
@@ -13,51 +23,57 @@ fn make_screenshot(font: pluck.font.Font, pw: u32, ph: u32, scale: f64) -> Vec<u
     while y < ph {
         let x = 0u32
         while x < pw {
-            let tx = x.to_f64() / wf
-            let ty = y.to_f64() / hf
-            let t = tx * 0.55 + ty * 0.45
-            let r = (22.0 + t * 38.0).to_u8()
-            let g = (30.0 + t * 44.0).to_u8()
-            let b = (58.0 + t * 72.0).to_u8()
+            let t = x.to_f64() / wf * 0.55 + y.to_f64() / hf * 0.45
             let idx = (y.to_u64() * pw.to_u64() + x.to_u64()) * 4u64
-            f.pixels[idx] = r
-            f.pixels[idx + 1] = g
-            f.pixels[idx + 2] = b
+            f.pixels[idx] = (72.0 + t * 150.0).to_u8()
+            f.pixels[idx + 1] = (112.0 + t * 20.0).to_u8()
+            f.pixels[idx + 2] = (220.0 - t * 40.0).to_u8()
             f.pixels[idx + 3] = 255
             x += 1
         }
         y += 1
     }
 
-    // Fake windows / cards so the dim cutout and selection chrome read clearly.
-    let white_soft = pluck.annotation.Rgba { r: 255, g: 255, b: 255, a: 24 }
-    let white_faint = pluck.annotation.Rgba { r: 255, g: 255, b: 255, a: 14 }
-    let card1 = pluck.geometry.Rect.new(120.0 * scale, 120.0 * scale, 420.0 * scale, 280.0 * scale)
-    f.fill_rounded(card1, 18.0 * scale, white_soft)
-    let card2 = pluck.geometry.Rect.new(520.0 * scale, 90.0 * scale, 290.0 * scale, 190.0 * scale)
-    f.fill_rounded(card2, 16.0 * scale, white_faint)
-    let card3 = pluck.geometry.Rect.new(160.0 * scale, 440.0 * scale, 520.0 * scale, 110.0 * scale)
-    f.fill_rounded(card3, 14.0 * scale, white_faint)
+    let ink = rgb(32, 34, 42)
+    let muted = rgb(118, 122, 136)
 
-    // Colorful circles.
-    let circles: [(f64, f64, f64, u8, u8, u8); 3] = [
-        (250.0, 250.0, 70.0, 255u8, 120u8, 80u8),
-        (400.0, 300.0, 54.0, 80u8, 190u8, 255u8),
-        (740.0, 160.0, 48.0, 255u8, 205u8, 90u8),
-    ];
-    for c in circles {
-        let (cx, cy, radius, r, g, b) = c
-        let rr = pluck.geometry.Rect.new((cx - radius) * scale, (cy - radius) * scale, radius * 2.0 * scale, radius * 2.0 * scale)
-        f.fill_rounded(rr, radius * scale, pluck.annotation.Rgba { r, g, b, a: 220 })
+    // Window: title bar, sidebar, content.
+    card(mut f, scale, 70.0, 40.0, 760.0, 490.0, 12.0, rgb(236, 238, 243))
+    card(mut f, scale, 226.0, 76.0, 604.0, 454.0, 12.0, rgb(255, 255, 255))
+    card(mut f, scale, 226.0, 76.0, 604.0, 40.0, 0.0, rgb(255, 255, 255))
+    card(mut f, scale, 226.0, 490.0, 40.0, 40.0, 0.0, rgb(255, 255, 255))
+    card(mut f, scale, 86.0, 52.0, 12.0, 12.0, 6.0, rgb(255, 95, 87))
+    card(mut f, scale, 106.0, 52.0, 12.0, 12.0, 6.0, rgb(254, 188, 46))
+    card(mut f, scale, 126.0, 52.0, 12.0, 12.0, 6.0, rgb(40, 200, 64))
+    f.draw_text(font, 420.0 * scale, 50.0 * scale, "Demo Dashboard", 13.0 * scale, ink)
+
+    card(mut f, scale, 82.0, 122.0, 132.0, 30.0, 7.0, rgb(214, 220, 236))
+    let items: [str; 5] = ["Overview", "Signups", "Revenue", "Reports", "Settings"]
+    let row: f64 = 0.0
+    for item in items {
+        f.draw_text(font, 96.0 * scale, (94.0 + row * 36.0) * scale, item, 14.0 * scale, ink)
+        row += 1.0
     }
 
-    // A few "desktop" labels.
-    let white = pluck.annotation.Rgba { r: 255, g: 255, b: 255, a: 220 }
-    f.draw_text(font, 150.0 * scale, 145.0 * scale, "Pluck demo desktop", 24.0 * scale, white)
-    f.draw_text(font, 150.0 * scale, 185.0 * scale, "Frozen screenshot frame", 14.0 * scale, pluck.annotation.Rgba { r: 220, g: 230, b: 255, a: 190 })
-    f.draw_text(font, 550.0 * scale, 115.0 * scale, "Card panel", 16.0 * scale, white)
-    f.draw_text(font, 190.0 * scale, 470.0 * scale, "Some background content to crop", 18.0 * scale, pluck.annotation.Rgba { r: 220, g: 230, b: 255, a: 170 })
-    f.draw_text(font, 190.0 * scale, 505.0 * scale, "with dim cutout and annotations", 14.0 * scale, pluck.annotation.Rgba { r: 200, g: 215, b: 245, a: 150 })
+    f.draw_text(font, 276.0 * scale, 110.0 * scale, "Weekly signups", 24.0 * scale, ink)
+    f.draw_text(font, 276.0 * scale, 146.0 * scale, "Up 24% since last month", 14.0 * scale, muted)
+
+    // Bar chart with a clear peak for the annotations to point at.
+    let heights: [f64; 7] = [70.0, 95.0, 86.0, 118.0, 134.0, 206.0, 158.0]
+    let labels: [str; 7] = ["W1", "W2", "W3", "W4", "W5", "W6", "W7"]
+    let grid: f64 = 0.0
+    while grid < 4.0 {
+        card(mut f, scale, 276.0, 220.0 + grid * 60.0, 440.0, 1.0, 0.0, rgb(230, 232, 238))
+        grid += 1.0
+    }
+    let i = 0u64
+    while i < 7 {
+        let bx = 290.0 + i.to_f64() * 60.0
+        let c = if i == 5 { rgb(88, 101, 242) } else { rgb(186, 194, 246) }
+        card(mut f, scale, bx, 400.0 - heights[i], 36.0, heights[i], 5.0, c)
+        f.draw_text(font, (bx + 9.0) * scale, 408.0 * scale, labels[i], 12.0 * scale, muted)
+        i += 1
+    }
     f.pixels
 }
 
@@ -82,34 +98,28 @@ pub fn synthetic_session(font: pluck.font.Font) -> pluck.session.CaptureSession 
 
 fn add_demo_annotations(mut s: pluck.session.CaptureSession) {
     let red = pluck.annotation.palette_color(0)
-    let blue = pluck.annotation.palette_color(4)
     let yellow = pluck.annotation.palette_color(2)
-    let black = pluck.annotation.palette_color(7)
+    let green = pluck.annotation.palette_color(3)
 
-    let pen = pluck.annotation.Annotation.freehand(.Pen, red, 5.0, pluck.geometry.Point.new(250.0, 340.0))
-    pen.update_end(pluck.geometry.Point.new(270.0, 325.0))
-    pen.update_end(pluck.geometry.Point.new(295.0, 350.0))
-    pen.update_end(pluck.geometry.Point.new(330.0, 320.0))
-    pen.update_end(pluck.geometry.Point.new(365.0, 342.0))
-    pen.update_end(pluck.geometry.Point.new(400.0, 318.0))
-    s.history.push(move pen)
-
-    let arrow = pluck.annotation.Annotation.shape(.Arrow, red, 4.5, pluck.geometry.Point.new(290.0, 400.0))
-    arrow.update_end(pluck.geometry.Point.new(430.0, 360.0))
-    s.history.push(move arrow)
-
-    let rect = pluck.annotation.Annotation.shape(.Rect, blue, 4.0, pluck.geometry.Point.new(480.0, 300.0))
-    rect.update_end(pluck.geometry.Point.new(640.0, 420.0))
-    s.history.push(move rect)
-
-    let hi = pluck.annotation.Annotation.freehand(.Highlighter, yellow, 22.0, pluck.geometry.Point.new(300.0, 460.0))
-    hi.update_end(pluck.geometry.Point.new(380.0, 458.0))
-    hi.update_end(pluck.geometry.Point.new(460.0, 464.0))
-    hi.update_end(pluck.geometry.Point.new(540.0, 460.0))
+    let hi = pluck.annotation.Annotation.freehand(.Highlighter, yellow, 20.0, pluck.geometry.Point.new(282.0, 155.0))
+    hi.update_end(pluck.geometry.Point.new(430.0, 155.0))
     s.history.push(move hi)
 
-    let txt = pluck.annotation.Annotation.label(black, 22.0, pluck.geometry.Point.new(560.0, 340.0), "Hello Pluck")
-    s.history.push(move txt)
+    let rect = pluck.annotation.Annotation.shape(.Rect, red, 4.0, pluck.geometry.Point.new(580.0, 184.0))
+    rect.update_end(pluck.geometry.Point.new(636.0, 428.0))
+    s.history.push(move rect)
+
+    let arrow = pluck.annotation.Annotation.shape(.Arrow, red, 4.0, pluck.geometry.Point.new(490.0, 212.0))
+    arrow.update_end(pluck.geometry.Point.new(570.0, 226.0))
+    s.history.push(move arrow)
+
+    s.history.push(pluck.annotation.Annotation.label(red, 24.0, pluck.geometry.Point.new(356.0, 194.0), "New record!"))
+
+    // Hand-drawn check mark.
+    let pen = pluck.annotation.Annotation.freehand(.Pen, green, 5.0, pluck.geometry.Point.new(468.0, 124.0))
+    pen.update_end(pluck.geometry.Point.new(477.0, 135.0))
+    pen.update_end(pluck.geometry.Point.new(498.0, 108.0))
+    s.history.push(move pen)
 }
 
 fn save_frame(dir: str, name: str, mut s: pluck.session.CaptureSession, font: pluck.font.Font, now_ms: i64) needs { std.sys.Fs, std.sys.Stdio } {
@@ -141,25 +151,25 @@ pub fn run(dir: str, font: pluck.font.Font) needs { std.sys.Fs, std.sys.Stdio } 
 
     // 2. Dragging a selection (border + size badge, no toolbars yet).
     let s2 = synthetic_session(font)
-    s2.selection = pluck.geometry.Rect.new(200.0, 150.0, 460.0, 310.0)
+    s2.selection = pluck.geometry.Rect.new(256.0, 94.0, 480.0, 346.0)
     save_frame(dir, "02_selecting_drag.png", mut s2, font, 0)
 
     // 3. Editing with annotations, arrow tool active, tooltip on Arrow button, hint pill.
     let s3 = synthetic_session(font)
-    s3.selection = pluck.geometry.Rect.new(200.0, 150.0, 460.0, 310.0)
+    s3.selection = pluck.geometry.Rect.new(256.0, 94.0, 480.0, 346.0)
     s3.has_selection = true
     s3.tool = .Arrow
-    s3.stroke_width = 4.5
+    s3.stroke_width = 4.0
     add_demo_annotations(mut s3)
     s3.hover_ann = .Some(2)
     s3.hint_active = true
-    s3.hint_text = "6pt"
+    s3.hint_text = "4pt"
     s3.hint_until_ms = 5000
     save_frame(dir, "03_editing.png", mut s3, font, 1000)
 
     // 4. Palette open with a hovered swatch.
     let s4 = synthetic_session(font)
-    s4.selection = pluck.geometry.Rect.new(200.0, 150.0, 460.0, 310.0)
+    s4.selection = pluck.geometry.Rect.new(256.0, 94.0, 480.0, 346.0)
     s4.has_selection = true
     s4.tool = .Pen
     s4.palette_open = true
@@ -179,14 +189,14 @@ pub fn run(dir: str, font: pluck.font.Font) needs { std.sys.Fs, std.sys.Stdio } 
 
     // 6. Text tool with inline editor + caret.
     let s6 = synthetic_session(font)
-    s6.selection = pluck.geometry.Rect.new(200.0, 150.0, 460.0, 310.0)
+    s6.selection = pluck.geometry.Rect.new(256.0, 94.0, 480.0, 346.0)
     s6.has_selection = true
     s6.tool = .Text
     s6.color_index = 0
     s6.font_size = 26.0
     s6.text_active = true
-    s6.text_pos = pluck.geometry.Point.new(300.0, 330.0)
-    s6.text_buf = "Typing here"
+    s6.text_pos = pluck.geometry.Point.new(300.0, 250.0)
+    s6.text_buf = "Ship it!"
     add_demo_annotations(mut s6)
     save_frame(dir, "06_text_editing.png", mut s6, font, 0)
 }
