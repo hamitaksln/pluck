@@ -12,7 +12,7 @@ endif
 BIN := build/Pluck
 APP := build/Pluck.app
 
-.PHONY: check test lint build icon app dmg run preview smoke overlay-smoke real-capture capture-probe clean
+.PHONY: check test lint build icon app dmg run preview screenshots smoke overlay-smoke real-capture capture-probe clean
 
 check:
 	$(BLOOD) check
@@ -45,6 +45,15 @@ run: build
 preview: build
 	rm -rf /tmp/pluck_preview
 	PLUCK_PREVIEW_DIR=/tmp/pluck_preview $(BIN)
+
+# Refresh the README images in docs/images from the preview frames.
+screenshots: preview
+	mkdir -p docs/images
+	cp /tmp/pluck_preview/01_selecting.png docs/images/select.png
+	cp /tmp/pluck_preview/03_editing.png docs/images/annotate.png
+	cp /tmp/pluck_preview/04_palette.png docs/images/colors.png
+	cp /tmp/pluck_preview/05_full_area.png docs/images/full-area.png
+	cp /tmp/pluck_preview/06_text_editing.png docs/images/text.png
 
 # Env-gated self tests.
 smoke: build
